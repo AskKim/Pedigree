@@ -456,7 +456,7 @@ export default defineConfig(() => {
               },
               {
                 name: 'core-domain',
-                test: /[\\/]src[\\/]core[\\/](models|sampleData|geneticsEngine|pedigreeCalculator|dataHealthCheck)\.ts$/,
+                test: /[\\/]src[\\/]core[\\/](models|geneticsEngine|pedigreeCalculator)\.ts$/,
                 includeDependenciesRecursively: false,
                 priority: 11,
               },
