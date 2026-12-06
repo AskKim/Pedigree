@@ -44,7 +44,7 @@ on:
         type: boolean
       dry_run:
         description: "Preview target repo check, backup plan & diff without modifying anything"
-        required: false
+        required: true
         default: true
         type: boolean
   workflow_call:
