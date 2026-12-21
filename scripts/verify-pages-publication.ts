@@ -36,6 +36,7 @@ const WORKFLOW_PATH = '.github/workflows/deploy-pages.yml';
 const REQUIRED_WORKFLOW_TEXT: ReadonlyArray<readonly [string, string]> = [
   ['bun scripts/assert-dev-pages-repo.ts', 'the dev-repo guard step'],
   ['DEV_PAGES_REPO: ${{ vars.DEV_PAGES_REPO }}', 'the dev marker variable the guard reads'],
+  ['GITHUB_EVENT_NAME: ${{ github.event_name }}', 'the event name the guard reads'],
   ['oven-sh/setup-bun@v2', 'the Bun runtime step'],
   ['bun install', 'dependency install through Bun'],
   ['bun run build', 'the production build through Bun'],
