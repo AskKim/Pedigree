@@ -92,6 +92,7 @@ jobs:
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           DEV_PAGES_REPO: ${{ vars.DEV_PAGES_REPO }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: bun scripts/assert-dev-pages-repo.ts
 
       - name: Check Pages availability
