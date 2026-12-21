@@ -81,7 +81,7 @@ jobs:
       # Checkout and Bun come first because this job runs on a bare runner with neither: without them
       # the step fails with "bun: not found" and a red guard says nothing about the repository.
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
