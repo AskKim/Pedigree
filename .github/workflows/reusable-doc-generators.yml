@@ -220,7 +220,7 @@ jobs:
             })().catch((err) => { console.error(err); process.exit(1); });
           '
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ inputs.mode == 'screens' }}
         with:
           name: screenshots

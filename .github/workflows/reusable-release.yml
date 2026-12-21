@@ -97,7 +97,7 @@ jobs:
           (cd "$DIST" && zip -qr "../release-artifacts/${ZIP_NAME}" .)
           (cd release-artifacts && sha256sum "${ZIP_NAME}" > "${ZIP_NAME}.sha256")
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: web-release-bundle
           path: release-artifacts/*
@@ -166,7 +166,7 @@ jobs:
           cp "$APK_SRC" "release-artifacts/${APK_NAME}"
           (cd release-artifacts && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: android-release-apk
           path: release-artifacts/*
