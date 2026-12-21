@@ -83,7 +83,7 @@ jobs:
           read -r -a cmd <<< "$CMD"
           "${cmd[@]}"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ inputs.artifact-name }}
           path: "${{ inputs.working-directory }}/${{ inputs.dist-dir }}"

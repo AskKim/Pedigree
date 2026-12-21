@@ -80,7 +80,7 @@ jobs:
           python3 "$EXPORTER_SCRIPT"
 
       - name: Upload export ZIP artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ steps.generate.outputs.bundle_folder }}
           path: |
