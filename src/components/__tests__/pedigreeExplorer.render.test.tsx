@@ -406,8 +406,26 @@ describe('PedigreeScreen lazy Gen 4+ branches', () => {
 });
 
 describe('PedigreeScreen high-zoom ancestor cards', () => {
-  it.each([195, 98])(
-    'keeps every ancestor card readable with a 44 px target in a %i px container',
+  it('keeps the canvas generation headings at level 2 under the page h1', () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    stubViewportWidth(390);
+    try {
+      renderPedigree({ generations: 4 });
+
+      const headings = screen.getAllByRole('heading', { level: 2 });
+      expect(headings.map((heading) => heading.textContent?.trim())).toEqual(
+        expect.arrayContaining(['Subject (Gen 0)', 'Parents (Gen 1)'])
+      );
+      expect(document.querySelectorAll('h3')).toHaveLength(0);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it.each([390, 195, 98])(
+    'keeps the connected canvas chart with pan and zoom controls in a %i px container',
     (width) => {
       const originalInnerWidth = window.innerWidth;
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
@@ -415,16 +433,17 @@ describe('PedigreeScreen high-zoom ancestor cards', () => {
       try {
         renderPedigree({ generations: 4 });
 
-        const viewport = document.querySelector('.pedigree-stacked-viewport');
+        const viewport = document.querySelector('.pedigree-pinch-viewport');
         expect(viewport).not.toBeNull();
+        expect(document.querySelector('.pedigree-stacked-viewport')).toBeNull();
+        expect(document.querySelector('.ped-t')).toBeNull();
+        expect(viewport!.getAttribute('aria-label')).toContain('use arrow keys to pan');
+        expect(viewport!.querySelectorAll('svg path').length).toBeGreaterThan(0);
 
-        const ancestorSections = Array.from(viewport!.querySelectorAll('section')).filter(
-          (section) => section.getAttribute('aria-label') !== 'Subject (Gen 0)'
-        );
-        expect(ancestorSections.length).toBe(3);
-        for (const section of ancestorSections) {
-          expect(section.querySelector('.ped-grid.ped-anc')).not.toBeNull();
-        }
+        expect(screen.getByRole('button', { name: 'Fit' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Zoom out pedigree' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Zoom in pedigree' })).toBeTruthy();
+        expect(screen.getByText(/Pinch to zoom or use \+\/- buttons/)).toBeTruthy();
 
         const ancestorCards = Array.from(
           viewport!.querySelectorAll<HTMLElement>(
@@ -434,6 +453,7 @@ describe('PedigreeScreen high-zoom ancestor cards', () => {
         expect(ancestorCards.length).toBe(14);
         for (const card of ancestorCards) {
           expect(card.className).toContain('ped-card');
+          expect(card.className).toContain('absolute');
         }
         const knownAncestorCards = ancestorCards.filter((card) => card.querySelector('button.ped-name'));
         expect(knownAncestorCards.length).toBeGreaterThan(0);
@@ -445,21 +465,12 @@ describe('PedigreeScreen high-zoom ancestor cards', () => {
           expect(card.querySelector('.ped-id')).not.toBeNull();
         }
 
-        // The stylesheet turns the side-by-side grid into one readable column and lets the
-        // ancestor name and ID wrap instead of being clipped at 195 px and 98 px.
+        // The stacked phone grid and its wrapping rules are gone; the pinch viewport keeps
+        // touch-action: none and the canvas cards stay absolutely positioned on the stage.
         const css = fs.readFileSync('src/index.css', 'utf8');
-        const start = css.indexOf('Pedigree stacked tree at high zoom');
-        expect(start).toBeGreaterThan(-1);
-        const zoomCss = css.slice(start);
-        expect(zoomCss).toContain('.ped-t .ped-anc');
-        expect(zoomCss).toContain('grid-template-columns: minmax(0, 1fr)');
-        expect(zoomCss).toContain('.ped-t .ped-name');
-        expect(zoomCss).toContain('min-width: 44px');
-        expect(zoomCss).toContain('white-space: normal');
-        expect(zoomCss).toContain('overflow-wrap: anywhere');
-        expect(zoomCss).toContain('.ped-t .ped-id');
-        expect(zoomCss).toContain('.ped-t .ped-rel');
-        expect(zoomCss).toContain('flex: 0 0 100%');
+        expect(css).not.toContain('.ped-t ');
+        expect(css).toContain('.pedigree-pinch-viewport');
+        expect(css).toContain('touch-action: none');
       } finally {
         Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
         window.matchMedia = originalMatchMedia;

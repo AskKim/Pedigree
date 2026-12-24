@@ -706,9 +706,7 @@ body:has([data-g]) [aria-label='Settings'] {
   overflow-wrap: anywhere;
 }
 
-/* Pedigree stacked tree at high zoom (browser zoom shrinks a 390 px phone to 195 px and 98 px).
-   One readable column per generation; ancestor names and IDs wrap instead of being clipped, and
-   every card button keeps a 44 x 44 px target. The 390 px 100% tree keeps its two-column grid. */
+/* Small-width dialogs and shows at high zoom (browser zoom shrinks a 390 px phone to 195 px and 98 px). */
 @media (max-width: 24rem) {
   .aad-p .aad-h,
   .aad-p .aad-b,
@@ -741,22 +739,6 @@ body:has([data-g]) [aria-label='Settings'] {
 
   .shw-a {
     width: 100%;
-  }
-
-  .ped-t .ped-anc {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .ped-t .ped-name,
-  .ped-t .ped-id {
-    white-space: normal;
-    overflow: visible;
-    overflow-wrap: anywhere;
-  }
-
-  .ped-t .ped-name {
-    min-width: 44px;
-    min-height: 44px;
   }
 
   .safe-area-header {
@@ -900,24 +882,6 @@ body:has([data-g]) [aria-label='Settings'] {
   }
 
   .aad-act > button {
-    flex: 1 1 100%;
-  }
-
-  .ped-t,
-  .ped-t .ped-card {
-    padding: 0.25rem;
-  }
-
-  .ped-t .ped-top {
-    flex-wrap: wrap;
-    gap: 0.15rem;
-  }
-
-  .ped-t .ped-rel {
-    flex: 0 0 100%;
-  }
-
-  .ped-t .ped-name {
     flex: 1 1 100%;
   }
 
