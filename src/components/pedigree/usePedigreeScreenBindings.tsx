@@ -52,12 +52,7 @@ import { useAccessibleDialog } from '../../utils/useAccessibleDialog';
 
 import { computeZoomAnchor, computeZoomScrollTargets } from '@features/viewport/zoomFocalPoint';
 
-import {
-  clampTreeZoom,
-  resolveOpeningTreeScroll,
-  resolveOpeningTreeZoom,
-  resolveStackedTreeLayout,
-} from './pedigreeTypes';
+import { clampTreeZoom, resolveOpeningTreeScroll, resolveOpeningTreeZoom } from './pedigreeTypes';
 import type { PedigreeScreenProps } from './pedigreeTypes';
 
 /**
@@ -125,16 +120,6 @@ export function usePedigreeScreenBindings({
   } = activeData;
 
   const [zoom, setZoom] = useState<number>(1);
-  // Phone widths read the chart as one generation per row; wider screens keep the sideways canvas.
-  const [stackedTree, setStackedTree] = useState<boolean>(() =>
-    typeof window !== 'undefined' && resolveStackedTreeLayout(window.innerWidth)
-  );
-  useEffect(() => {
-    const syncStackedTree = () => setStackedTree(resolveStackedTreeLayout(window.innerWidth));
-    syncStackedTree();
-    window.addEventListener('resize', syncStackedTree);
-    return () => window.removeEventListener('resize', syncStackedTree);
-  }, []);
   const [dimUniqueAncestors, setDimUniqueAncestors] = useState<boolean>(true);
   const [showRegistrationFlags, setShowRegistrationFlags] = useState<boolean>(true);
   const [expandedGen3Branches, setExpandedGen3Branches] = useState<Set<number>>(() => new Set());
@@ -774,7 +759,7 @@ export function usePedigreeScreenBindings({
   const hasSubject = Boolean(subject);
   useEffect(() => {
     const viewport = viewportRef.current;
-    if (!viewport || !hasSubject || stackedTree) return;
+    if (!viewport || !hasSubject) return;
 
     let pinchStartDist = 0;
     let pinchStartZoom = 1;
@@ -944,7 +929,7 @@ export function usePedigreeScreenBindings({
       viewport.removeEventListener('click', onClickCapture, true);
       viewport.removeEventListener('wheel', onWheel);
     };
-  }, [hasSubject, stackedTree, applyVisualZoomFrame, applyZoomCentered, commitZoomToReact]);
+  }, [hasSubject, applyVisualZoomFrame, applyZoomCentered, commitZoomToReact]);
 
   const prevSubjectIdRef = useRef<string | null>(subject?.id ?? null);
   const hasAutoFittedRef = useRef(false);
@@ -1264,7 +1249,6 @@ export function usePedigreeScreenBindings({
     woolHarvests,
     zoom,
     setZoom,
-    stackedTree,
     dimUniqueAncestors,
     setDimUniqueAncestors,
     showRegistrationFlags,
