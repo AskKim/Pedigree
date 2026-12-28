@@ -102,6 +102,8 @@ export const PEDIGREE_SQLITE_SCHEMA = `
     notes TEXT NOT NULL,
     offloaded_cold_key TEXT NOT NULL DEFAULT '',
     offloaded_at_iso TEXT NOT NULL DEFAULT '',
+    deleted_at_iso TEXT NOT NULL DEFAULT '',
+    extra_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -190,6 +192,7 @@ export const PEDIGREE_SQLITE_SCHEMA = `
     linked_animal_id TEXT NOT NULL,
     linked_animal_name TEXT NOT NULL,
     linked_breeding_id TEXT NOT NULL,
+    assignee_zone TEXT NOT NULL DEFAULT '',
     completed INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL

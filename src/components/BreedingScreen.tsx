@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * PART 1 — FOR HUMANS: The breeding workspace: pick a sire and dam of the same species, see the possible coat colours, and log the pairing.
+ * PART 1 — FOR HUMANS: The breeding workspace: pick a sire and dam of the same species, see the possible coat colors, and log the pairing.
  * PART 2 — FOR AI / DEVELOPERS:
  *
  * Species-Isolated Breeding Simulator, Coat Color Punnett Lab & Master Task List Logger (`Breeding`).
@@ -30,7 +30,8 @@ import {
 } from '../app/moduleHiderIds';
 import { useBreedingBindings } from './breeding/useBreedingBindings';
 import { KindlingCsvImportCard } from './breeding/KindlingCsvImportCard';
-import type { BreedingScreenProps } from './breeding/useBreedingBindings';
+import { NestboxPlannerStrip } from './breeding/NestboxPlannerStrip';
+import type { BreedingScreenDeps, BreedingScreenProps } from './breeding/useBreedingBindings';
 
 export function BreedingScreen(props: BreedingScreenProps) {
   const [calendarModalOpen, setCalendarModalOpen] = useState(false);
@@ -43,142 +44,31 @@ export function BreedingScreen(props: BreedingScreenProps) {
     getSandboxModuleOverrides
   );
   const geneticsPanelOn = isModulePanelOn('genetics');
+  const bindings: BreedingScreenDeps = useBreedingBindings(props);
   const {
-    activeData,
-    addWeanedKitsToHerd,
-    animals,
-    archivedCount,
-    autoCascade,
-    baseId,
-    bredDateIso,
-    breedingCertPreview,
-    breedingSubmitLock,
-    breedingVirtual,
-    breedings,
-    canSubmitBreeding,
-    cancelEditPairing,
-    closeOutcomeModal,
-    coiAnalysis,
-    damId,
-    damProvenance,
-    editingPairing,
-    editingRecord,
-    effectiveWeightUnit,
-    females,
-    filteredBreedings,
-    geneticsPreview,
-    handleLoadPairingFromMatrix,
-    handleLogSubmit,
-    hasLitterTattooConflict,
-    herdById,
-    idLabels,
-    includeArchivedParents,
-    kindlingKitsResultByBreedingId,
-    ledgerQuery,
-    ledgerStatusFilter,
-    litterTattooConflicts,
-    loggerSectionRef,
-    males,
-    notes,
-    onDeleteBreeding,
-    onSaveImportedBreedings,
-    onLogBreeding,
-    onRecalculatePostBirthTasks,
-    onUpdateOutcome,
-    onUpdateSettings,
-    openOutcomeModal,
-    outBirthIso,
-    outConflictError,
-    outExistingLitterKitCount,
-    outFostered,
-    outKitCount,
-    outKitInheritance,
-    outLive,
-    outMilestones,
-    outNotes,
-    outOffspringDrafts,
-    outOverrideInput,
-    outAddKitsToHerd,
-    setAddKitsToHerd,
-    outRegisterCount,
-    outShiftPostBirthTasks,
-    outStatus,
-    outStillborn,
-    outUltrasoundDateIso,
-    outUltrasoundFetalCount,
-    outUltrasoundProjectedDueIso,
-    outUltrasoundResult,
-    outWeaned,
-    outWeanedDateIso,
-    outcomeDialogRef,
-    outcomeMissedCleanupCount,
-    outcomeStalePostBirth,
-    outcomeSubmitLock,
-    pairingCarrierRisks,
-    pendingDeleteBreedingId,
-    previewTasks,
-    quickDamName,
-    quickSireName,
-    recalcTasksLock,
-    resolvedCurrency,
-    resolvedSchedule,
-    selectedDam,
-    selectedSire,
-    serviceFeeDirection,
-    serviceFeeInput,
-    setAutoCascade,
-    setBredDateIso,
-    setBreedingCertPreview,
-    setDamId,
-    setIncludeArchivedParents,
-    setLedgerQuery,
-    setLedgerStatusFilter,
-    setNotes,
-    setOutBirthIso,
-    setOutConflictError,
-    setOutFostered,
-    setOutLive,
-    setOutMilestones,
-    setOutNotes,
-    setOutOffspringDrafts,
-    setOutOverrideInput,
-    setOutShiftPostBirthTasks,
-    setOutStatus,
-    setOutStillborn,
-    setOutUltrasoundDateIso,
-    setOutUltrasoundFetalCount,
-    setOutUltrasoundProjectedDueIso,
-    setOutUltrasoundResult,
-    setOutWeaned,
-    setOutWeanedDateIso,
-    setPendingDeleteBreedingId,
-    setQuickAddDam,
-    setQuickAddSire,
-    setQuickDamName,
-    setQuickSireName,
-    setServiceFeeDirection,
-    setServiceFeeInput,
-    setSireId,
-    setStatus,
-    settings,
-    shows,
-    sireId,
-    sireProvenance,
     speciesProfile,
-    stalePostBirthByBreedingId,
-    status,
-    submitOutcome,
-    syncOffspringDraftCount,
-    tasks,
-    usingQuickDam,
+    breedingCertPreview,
+    setBreedingCertPreview,
+    animals,
+    herdById,
+    breedings,
+    onSaveImportedBreedings,
+    serviceFeeDirection,
+    effectiveWeightUnit,
+    settings,
+    resolvedCurrency,
     usingQuickSire,
-    weanedKitBusyId,
-    weanedKitsResultByBreedingId,
-    weightInputMeta,
-    windowedBreedings,
-    archivedSireSelection,
-    archivedDamSelection,
-  } = useBreedingBindings(props);
+    usingQuickDam,
+    status,
+    selectedSire,
+    selectedDam,
+    notes,
+    bredDateIso,
+    females,
+    baseId,
+    tasks,
+    males,
+  } = bindings;
 
   // One certificate document for the preview and the `.PDF` download, so the button cannot print a
   // document the screen is not showing. The workspace name stays empty here: the domain resolver
@@ -213,60 +103,64 @@ export function BreedingScreen(props: BreedingScreenProps) {
       )}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       <PairingLoggerSection
-        archivedCount={archivedCount}
-        archivedDamSelection={archivedDamSelection}
-        archivedSireSelection={archivedSireSelection}
-        autoCascade={autoCascade}
+        animals={animals}
+        archivedCount={bindings.archivedCount}
+        archivedDamSelection={bindings.archivedDamSelection}
+        archivedSireSelection={bindings.archivedSireSelection}
+        autoCascade={bindings.autoCascade}
         baseId={baseId}
         bredDateIso={bredDateIso}
-        breedingSubmitLock={breedingSubmitLock}
-        canSubmitBreeding={canSubmitBreeding}
-        cancelEditPairing={cancelEditPairing}
-        damId={damId}
-        editingPairing={editingPairing}
+        breedingDraftRestored={bindings.breedingDraftRestored}
+        breedingSubmitLock={bindings.breedingSubmitLock}
+        canSubmitBreeding={bindings.canSubmitBreeding}
+        cancelEditPairing={bindings.cancelEditPairing}
+        damId={bindings.damId}
+        editingPairing={bindings.editingPairing}
         females={females}
         geneticsPanelOn={geneticsPanelOn}
-        handleLogSubmit={handleLogSubmit}
-        includeArchivedParents={includeArchivedParents}
-        loggerSectionRef={loggerSectionRef}
+        handleLogSubmit={bindings.handleLogSubmit}
+        includeArchivedParents={bindings.includeArchivedParents}
+        loggerSectionRef={bindings.loggerSectionRef}
         males={males}
         notes={notes}
-        previewTasks={previewTasks}
-        quickDamName={quickDamName}
-        quickSireName={quickSireName}
+        previewTasks={bindings.previewTasks}
+        quickDamName={bindings.quickDamName}
+        quickSireName={bindings.quickSireName}
         resolvedCurrency={resolvedCurrency}
-        resolvedSchedule={resolvedSchedule}
+        resolvedSchedule={bindings.resolvedSchedule}
         serviceFeeDirection={serviceFeeDirection}
-        serviceFeeInput={serviceFeeInput}
-        setAutoCascade={setAutoCascade}
-        setBredDateIso={setBredDateIso}
-        setDamId={setDamId}
-        setIncludeArchivedParents={setIncludeArchivedParents}
-        setNotes={setNotes}
-        setQuickAddDam={setQuickAddDam}
-        setQuickAddSire={setQuickAddSire}
-        setQuickDamName={setQuickDamName}
-        setQuickSireName={setQuickSireName}
-        setServiceFeeDirection={setServiceFeeDirection}
-        setServiceFeeInput={setServiceFeeInput}
-        setSireId={setSireId}
-        setStatus={setStatus}
-        sireId={sireId}
+        serviceFeeInput={bindings.serviceFeeInput}
+        setAutoCascade={bindings.setAutoCascade}
+        setBredDateIso={bindings.setBredDateIso}
+        setDamId={bindings.setDamId}
+        setIncludeArchivedParents={bindings.setIncludeArchivedParents}
+        setNotes={bindings.setNotes}
+        setQuickAddDam={bindings.setQuickAddDam}
+        setQuickAddSire={bindings.setQuickAddSire}
+        setQuickDamName={bindings.setQuickDamName}
+        setQuickSireName={bindings.setQuickSireName}
+        setServiceFeeDirection={bindings.setServiceFeeDirection}
+        setServiceFeeInput={bindings.setServiceFeeInput}
+        setSireId={bindings.setSireId}
+        setStatus={bindings.setStatus}
+        sireId={bindings.sireId}
         speciesProfile={speciesProfile}
         status={status}
         tasks={tasks}
         usingQuickDam={usingQuickDam}
         usingQuickSire={usingQuickSire}
+        rebreedNotice={bindings.rebreedNotice}
+        breedings={breedings}
       />
       <ModuleOwned moduleId="genetics" label="Wright COI & Punnett Breakdown">
         <GeneticsBreakdownSection
-          coiAnalysis={coiAnalysis}
-          damProvenance={damProvenance}
-          geneticsPreview={geneticsPreview}
-          pairingCarrierRisks={pairingCarrierRisks}
+          coiAnalysis={bindings.coiAnalysis}
+          damProvenance={bindings.damProvenance}
+          geneticsPreview={bindings.geneticsPreview}
+          pairingCarrierRisks={bindings.pairingCarrierRisks}
           selectedDam={selectedDam}
           selectedSire={selectedSire}
-          sireProvenance={sireProvenance}
+          sireProvenance={bindings.sireProvenance}
           speciesProfile={speciesProfile}
           usingQuickDam={usingQuickDam}
           usingQuickSire={usingQuickSire}
@@ -296,13 +190,14 @@ export function BreedingScreen(props: BreedingScreenProps) {
           <span>Breeding Calendar</span>
         </button>
       </div>
+      <NestboxPlannerStrip breedings={breedings} speciesName={speciesProfile.name} />
       <BreedingLabsPanels
-        activeData={activeData}
+        activeData={bindings.activeData}
         animals={animals}
         breedings={breedings}
         effectiveWeightUnit={effectiveWeightUnit}
         females={females}
-        handleLoadPairingFromMatrix={handleLoadPairingFromMatrix}
+        handleLoadPairingFromMatrix={bindings.handleLoadPairingFromMatrix}
         herdById={herdById}
         males={males}
         selectedDam={selectedDam}
@@ -315,101 +210,103 @@ export function BreedingScreen(props: BreedingScreenProps) {
         speciesProfile={speciesProfile}
         breedings={breedings}
         tasks={tasks}
-        shows={shows}
+        shows={bindings.shows}
         animals={animals}
         settings={settings}
-        onUpdateSettings={onUpdateSettings}
+        onUpdateSettings={bindings.onUpdateSettings}
       />
       <BreedingLedgerSection
-        addWeanedKitsToHerd={addWeanedKitsToHerd}
+        addWeanedKitsToHerd={bindings.addWeanedKitsToHerd}
         animals={animals}
         bredDateIso={bredDateIso}
-        breedingVirtual={breedingVirtual}
+        breedingVirtual={bindings.breedingVirtual}
         breedings={breedings}
-        filteredBreedings={filteredBreedings}
-        kindlingKitsResultByBreedingId={kindlingKitsResultByBreedingId}
-        ledgerQuery={ledgerQuery}
-        ledgerStatusFilter={ledgerStatusFilter}
+        filteredBreedings={bindings.filteredBreedings}
+        kindlingKitsResultByBreedingId={bindings.kindlingKitsResultByBreedingId}
+        ledgerQuery={bindings.ledgerQuery}
+        ledgerStatusFilter={bindings.ledgerStatusFilter}
         notes={notes}
-        onDeleteBreeding={onDeleteBreeding}
+        onDeleteBreeding={bindings.onDeleteBreeding}
         onGoToHerd={props.onGoToHerd}
-        onRecalculatePostBirthTasks={onRecalculatePostBirthTasks}
-        openOutcomeModal={openOutcomeModal}
-        pendingDeleteBreedingId={pendingDeleteBreedingId}
-        recalcTasksLock={recalcTasksLock}
+        onRebreedPair={bindings.handleRebreedPair}
+        onRecalculatePostBirthTasks={bindings.onRecalculatePostBirthTasks}
+        openOutcomeModal={bindings.openOutcomeModal}
+        pendingDeleteBreedingId={bindings.pendingDeleteBreedingId}
+        recalcTasksLock={bindings.recalcTasksLock}
         resolvedCurrency={resolvedCurrency}
         serviceFeeDirection={serviceFeeDirection}
         setBreedingCertPreview={setBreedingCertPreview}
-        setLedgerQuery={setLedgerQuery}
-        setLedgerStatusFilter={setLedgerStatusFilter}
-        setPendingDeleteBreedingId={setPendingDeleteBreedingId}
+        setLedgerQuery={bindings.setLedgerQuery}
+        setLedgerStatusFilter={bindings.setLedgerStatusFilter}
+        setPendingDeleteBreedingId={bindings.setPendingDeleteBreedingId}
         speciesProfile={speciesProfile}
-        stalePostBirthByBreedingId={stalePostBirthByBreedingId}
+        stalePostBirthByBreedingId={bindings.stalePostBirthByBreedingId}
         status={status}
-        weanedKitBusyId={weanedKitBusyId}
-        weanedKitsResultByBreedingId={weanedKitsResultByBreedingId}
-        windowedBreedings={windowedBreedings}
+        weanedKitBusyId={bindings.weanedKitBusyId}
+        weanedKitsResultByBreedingId={bindings.weanedKitsResultByBreedingId}
+        windowedBreedings={bindings.windowedBreedings}
       />
       <LitterOutcomeModal
+        animals={animals}
         baseId={baseId}
-        closeOutcomeModal={closeOutcomeModal}
-        editingRecord={editingRecord}
+        closeOutcomeModal={bindings.closeOutcomeModal}
+        editingRecord={bindings.editingRecord}
         effectiveWeightUnit={effectiveWeightUnit}
-        hasLitterTattooConflict={hasLitterTattooConflict}
-        idLabels={idLabels}
-        litterTattooConflicts={litterTattooConflicts}
+        hasLitterTattooConflict={bindings.hasLitterTattooConflict}
+        idLabels={bindings.idLabels}
+        litterTattooConflicts={bindings.litterTattooConflicts}
         notes={notes}
         onGoToHerd={props.onGoToHerd}
-        outBirthIso={outBirthIso}
-        outConflictError={outConflictError}
-        outExistingLitterKitCount={outExistingLitterKitCount}
-        outFostered={outFostered}
-        outKitCount={outKitCount}
-        outKitInheritance={outKitInheritance}
-        outLive={outLive}
-        outMilestones={outMilestones}
-        outNotes={outNotes}
-        outOffspringDrafts={outOffspringDrafts}
-        outOverrideInput={outOverrideInput}
-        outAddKitsToHerd={outAddKitsToHerd}
-        setAddKitsToHerd={setAddKitsToHerd}
-        outRegisterCount={outRegisterCount}
-        outShiftPostBirthTasks={outShiftPostBirthTasks}
-        outStatus={outStatus}
-        outStillborn={outStillborn}
-        outUltrasoundDateIso={outUltrasoundDateIso}
-        outUltrasoundFetalCount={outUltrasoundFetalCount}
-        outUltrasoundProjectedDueIso={outUltrasoundProjectedDueIso}
-        outUltrasoundResult={outUltrasoundResult}
-        outWeaned={outWeaned}
-        outWeanedDateIso={outWeanedDateIso}
-        outcomeDialogRef={outcomeDialogRef}
-        outcomeMissedCleanupCount={outcomeMissedCleanupCount}
-        outcomeStalePostBirth={outcomeStalePostBirth}
-        outcomeSubmitLock={outcomeSubmitLock}
+        outBirthIso={bindings.outBirthIso}
+        outConflictError={bindings.outConflictError}
+        outExistingLitterKitCount={bindings.outExistingLitterKitCount}
+        outFostered={bindings.outFostered}
+        outKitCount={bindings.outKitCount}
+        outKitInheritance={bindings.outKitInheritance}
+        outLive={bindings.outLive}
+        outMilestones={bindings.outMilestones}
+        outNotes={bindings.outNotes}
+        outOffspringDrafts={bindings.outOffspringDrafts}
+        outOverrideInput={bindings.outOverrideInput}
+        outAddKitsToHerd={bindings.outAddKitsToHerd}
+        setAddKitsToHerd={bindings.setAddKitsToHerd}
+        outRegisterCount={bindings.outRegisterCount}
+        outShiftPostBirthTasks={bindings.outShiftPostBirthTasks}
+        outStatus={bindings.outStatus}
+        outStillborn={bindings.outStillborn}
+        outUltrasoundDateIso={bindings.outUltrasoundDateIso}
+        outUltrasoundFetalCount={bindings.outUltrasoundFetalCount}
+        outUltrasoundProjectedDueIso={bindings.outUltrasoundProjectedDueIso}
+        outUltrasoundResult={bindings.outUltrasoundResult}
+        outWeaned={bindings.outWeaned}
+        outWeanedDateIso={bindings.outWeanedDateIso}
+        outcomeDialogRef={bindings.outcomeDialogRef}
+        outcomeMissedCleanupCount={bindings.outcomeMissedCleanupCount}
+        outcomeStalePostBirth={bindings.outcomeStalePostBirth}
+        outcomeSubmitLock={bindings.outcomeSubmitLock}
         setBreedingCertPreview={setBreedingCertPreview}
-        setOutBirthIso={setOutBirthIso}
-        setOutConflictError={setOutConflictError}
-        setOutFostered={setOutFostered}
-        setOutLive={setOutLive}
-        setOutMilestones={setOutMilestones}
-        setOutNotes={setOutNotes}
-        setOutOffspringDrafts={setOutOffspringDrafts}
-        setOutOverrideInput={setOutOverrideInput}
-        setOutShiftPostBirthTasks={setOutShiftPostBirthTasks}
-        setOutStatus={setOutStatus}
-        setOutStillborn={setOutStillborn}
-        setOutUltrasoundDateIso={setOutUltrasoundDateIso}
-        setOutUltrasoundFetalCount={setOutUltrasoundFetalCount}
-        setOutUltrasoundProjectedDueIso={setOutUltrasoundProjectedDueIso}
-        setOutUltrasoundResult={setOutUltrasoundResult}
-        setOutWeaned={setOutWeaned}
-        setOutWeanedDateIso={setOutWeanedDateIso}
+        setOutBirthIso={bindings.setOutBirthIso}
+        setOutConflictError={bindings.setOutConflictError}
+        setOutFostered={bindings.setOutFostered}
+        setOutLive={bindings.setOutLive}
+        setOutMilestones={bindings.setOutMilestones}
+        setOutNotes={bindings.setOutNotes}
+        setOutOffspringDrafts={bindings.setOutOffspringDrafts}
+        setOutOverrideInput={bindings.setOutOverrideInput}
+        setOutShiftPostBirthTasks={bindings.setOutShiftPostBirthTasks}
+        setOutStatus={bindings.setOutStatus}
+        setOutStillborn={bindings.setOutStillborn}
+        setOutUltrasoundDateIso={bindings.setOutUltrasoundDateIso}
+        setOutUltrasoundFetalCount={bindings.setOutUltrasoundFetalCount}
+        setOutUltrasoundProjectedDueIso={bindings.setOutUltrasoundProjectedDueIso}
+        setOutUltrasoundResult={bindings.setOutUltrasoundResult}
+        setOutWeaned={bindings.setOutWeaned}
+        setOutWeanedDateIso={bindings.setOutWeanedDateIso}
         speciesProfile={speciesProfile}
         status={status}
-        submitOutcome={submitOutcome}
-        syncOffspringDraftCount={syncOffspringDraftCount}
-        weightInputMeta={weightInputMeta}
+        submitOutcome={bindings.submitOutcome}
+        syncOffspringDraftCount={bindings.syncOffspringDraftCount}
+        weightInputMeta={bindings.weightInputMeta}
       />
       {breedingCertPreview && (
         <PrintPreviewModal
@@ -424,7 +321,7 @@ export function BreedingScreen(props: BreedingScreenProps) {
               breeding: current.breeding,
               sire: herdById.get(current.breeding.sireId),
               dam: herdById.get(current.breeding.damId),
-              speciesProfile,
+              speciesProfile: speciesProfile,
               settings: settings ?? {
                 id: 'default',
                 workspaceName: '',
@@ -444,8 +341,8 @@ export function BreedingScreen(props: BreedingScreenProps) {
             });
           }}
           extraToolbarContent={
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-medium text-[var(--workspace-muted)]">
+            <div className="flex flex-wrap items-center gap-2 max-[24rem]:-mx-3 max-[24rem]:flex-col max-[24rem]:items-stretch">
+              <span className="max-[24rem]:ml-3 text-[11px] font-medium text-[var(--workspace-muted)]">
                 Certificate Note:
               </span>
               <input
@@ -456,9 +353,9 @@ export function BreedingScreen(props: BreedingScreenProps) {
                     prev ? { ...prev, customNotes: e.target.value } : null
                   )
                 }
-                placeholder="Optional stud service / pedigree note for recipient..."
+                placeholder="Optional note for recipient"
                 aria-label="Optional breeding certificate note"
-                className="flex-1 min-w-[200px] min-h-[30px] px-2.5 py-0.5 rounded-lg bg-[var(--workspace-surface)] border border-[var(--workspace-border)] text-xs"
+                className="flex-1 min-w-[200px] max-[24rem]:w-full min-h-[30px] px-2.5 py-0.5 rounded-lg bg-[var(--workspace-surface)] border border-[var(--workspace-border)] text-xs"
               />
             </div>
           }

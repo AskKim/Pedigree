@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * PART 1 — FOR HUMANS: Tracks feed stock and lot numbers, reads a tag number from a photo, and clears out expired lots as a biosecurity step.
+ * PART 1 — FOR HUMANS: The hooks, handlers and memos the feed-ledger screen owns: tab state, the batch editor and OCR flow, the allocation form, the biosecurity purge, lot trace and manufacturer directory, and the tag-photo lightbox, all returned in one `FeedLedgerBindings` bag.
  * PART 2 — FOR AI / DEVELOPERS:
  *
  * Feed Inventory Ledger, Pre-Compression Tag Lot-Number OCR & Biosecurity Auto-Purge
@@ -19,7 +19,7 @@
  * - Offline Manufacturer Emergency Directory & Lot Traceability lookup across pens/litters.
  */
 
-import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   evaluateFeedInventorySummary,
   formatFeedLedgerCsv,
@@ -38,15 +38,16 @@ import {
   normalizeFeedPurgeWindowDays,
   todayDateIso,
 } from '../../domain/models';
+import { SLUG_NON_ALNUM_PATTERN } from '../../domain/inputSanitization';
 
 import {
   captureFeedTagWithPreCompressionOcr,
   FeedTagCaptureResult,
 } from '../../app/ports/feedTagOcr';
-import { useAccessibleDialog } from '../../utils/useAccessibleDialog';
+import { useAccessibleDialog } from '@utils/useAccessibleDialog';
 import { useSpeciesReset } from '../../hooks/useSpeciesReset';
-import { useAsyncKeyedLock, useAsyncSubmitLock } from '../../utils/useAsyncSubmitLock';
-import { copyTextWithFallback, downloadTextFile } from '../../utils/webFileActions';
+import { useAsyncKeyedLock, useAsyncSubmitLock } from '@utils/useAsyncSubmitLock';
+import { copyTextWithFallback, downloadTextFile } from '@utils/webFileActions';
 
 import type { BatchFilter, BatchFormDraft, FeedLedgerScreenProps, FeedLedgerTab } from './feedLedgerTypes';
 import { batchToFormDraft, makeEmptyBatchDraft } from './feedLedgerTypes';
@@ -96,6 +97,7 @@ export function useFeedLedgerBindings({
   const [confirmDeleteAllocId, setConfirmDeleteAllocId] = useState<string | null>(null);
   const [recallEditBatchId, setRecallEditBatchId] = useState<string | null>(null);
   const [recallNoteDraft, setRecallNoteDraft] = useState('');
+  const [exposureModalBatch, setExposureModalBatch] = useState<FeedBatch | null>(null);
 
   // Allocation Form state
   const [allocBatchId, setAllocBatchId] = useState('');
@@ -112,6 +114,9 @@ export function useFeedLedgerBindings({
   // Biosecurity / Lot Tracing / Manufacturer Directory state
   const [lotTraceQuery, setLotTraceQuery] = useState('');
   const [dirSearch, setDirSearch] = useState('');
+  const deferredBatchSearch = useDeferredValue(batchSearch);
+  const deferredLotTraceQuery = useDeferredValue(lotTraceQuery);
+  const deferredDirSearch = useDeferredValue(dirSearch);
   const [dirCategory, setDirCategory] = useState<FeedDirectoryCategory | 'all'>('all');
   const [dirSpeciesOnly, setDirSpeciesOnly] = useState(true);
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
@@ -237,10 +242,16 @@ export function useFeedLedgerBindings({
   }, [feedAllocations]);
 
   const filteredBatches = useMemo(() => {
-    const q = batchSearch.trim().toLowerCase();
+    const q = deferredBatchSearch.trim().toLowerCase();
     return feedBatches.filter((batch) => {
       if (batchFilter === 'active' && batch.remainingQuantity <= 0) return false;
-      if (batchFilter === 'low_stock' && !isFeedBatchLowStock(batch)) return false;
+      // Match the KPI: a depleted lot is badged Depleted, not Low Stock.
+      if (
+        batchFilter === 'low_stock' &&
+        (batch.remainingQuantity <= 0 || !isFeedBatchLowStock(batch))
+      ) {
+        return false;
+      }
       if (batchFilter === 'recalled' && !batch.recallFlagged) return false;
       if (
         batchFilter === 'has_photo' &&
@@ -262,29 +273,29 @@ export function useFeedLedgerBindings({
         .toLowerCase()
         .includes(q);
     });
-  }, [feedBatches, batchFilter, batchSearch]);
+  }, [feedBatches, batchFilter, deferredBatchSearch]);
 
   const lotTraces = useMemo(
     () =>
       traceFeedLotToCagesAndLitters({
-        lotQuery: lotTraceQuery,
+        lotQuery: deferredLotTraceQuery,
         batches: feedBatches,
         allocations: feedAllocations,
         cages,
         breedings,
         animals: activeData.animals,
       }),
-    [lotTraceQuery, feedBatches, feedAllocations, cages, breedings, activeData.animals]
+    [deferredLotTraceQuery, feedBatches, feedAllocations, cages, breedings, activeData.animals]
   );
 
   const directoryMatches = useMemo(
     () =>
       filterFeedManufacturerDirectory({
-        query: dirSearch,
+        query: deferredDirSearch,
         speciesName: dirSpeciesOnly ? speciesProfile.name : 'all',
         category: dirCategory,
       }),
-    [dirSearch, dirSpeciesOnly, speciesProfile.name, dirCategory]
+    [deferredDirSearch, dirSpeciesOnly, speciesProfile.name, dirCategory]
   );
 
   const matchedManufacturerHint = useMemo(
@@ -557,13 +568,13 @@ export function useFeedLedgerBindings({
     });
   };
 
-  const handleExportCsv = async () => {
+  const downloadFeedLedgerCsv = async () => {
     const csv = formatFeedLedgerCsv(
       feedBatches,
       feedAllocations,
       settings.currencyCode || 'USD'
     );
-    const slug = speciesProfile.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const slug = speciesProfile.name.toLowerCase().replace(SLUG_NON_ALNUM_PATTERN, '-');
     await downloadTextFile(`${slug}-feed-ledger-${todayDateIso()}.csv`, csv, 'text/csv');
   };
 
@@ -615,13 +626,15 @@ export function useFeedLedgerBindings({
     dirSpeciesOnly,
     directoryMatches,
     distinctIndexedLots,
+    exposureModalBatch,
     feedAllocations,
     feedBatches,
     fileInputRef,
     filteredBatches,
     handleCopyPhone,
-    handleExportCsv,
+    downloadFeedLedgerCsv,
     handleSaveRecallFlag,
+    setExposureModalBatch,
     handleSubmitAllocation,
     handleSubmitBatch,
     handleTagPhotoSelected,

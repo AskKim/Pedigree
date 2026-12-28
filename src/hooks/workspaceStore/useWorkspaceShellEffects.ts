@@ -17,10 +17,17 @@
  *    released on every other route, so a long outbox cannot sit in memory on the herd screens.
  */
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { isInterruptedActionNotice } from '../../domain/interruptedActionNotice';
 import type { WorkspaceSnapshot } from '../../domain/models';
 import type { SyncOperation } from '../../domain/syncOutbox';
 import { resolveThemeCssVariables } from '../../domain/themePalette';
-import { setCurrentDiagnosticRoute } from '../../storage/crashLogger';
+import { logDiagnosticEvent, setCurrentDiagnosticRoute } from '../../storage/crashLogger';
+import {
+  DISPLAY_PREFS_CHANGE_EVENT,
+  applyDisplayPrefsToDocument,
+  getScopedDisplayPrefsStorageKey,
+  readDisplayPrefs,
+} from '../../storage/displayPrefsStorage';
 import { syncThemeColorMeta } from '../../storage/themeColorSync';
 import {
   subscribeOAuthRedirect,
@@ -28,6 +35,7 @@ import {
 } from '../../app/ports/oauthRedirect';
 import type { WorkspaceRoute } from './workspaceRoutes';
 import { loadPedigreeCalendarClient } from './slicePorts';
+import { STATUS_MESSAGE_DURATION_MS } from '@utils/timingConstants';
 
 export interface WorkspaceShellEffectsDeps {
   route: WorkspaceRoute;
@@ -89,7 +97,7 @@ export function useWorkspaceShellEffects(deps: WorkspaceShellEffectsDeps): void 
     // PKCE exchange, which leaves the token in memory) or not, in which case there is nothing to do.
     // The Android wrapper delivers that result through the OAuth redirect port instead of a URL.
     // A silent retry that Google refused is not an error: the next press of Connect opens the screen.
-    const finish = (nativeResult?: NativeOAuthRedirectResult) => {
+    const finishCalendarOAuthCallback = (nativeResult?: NativeOAuthRedirectResult) => {
       void loadPedigreeCalendarClient()
         .then(async ({ consumeGoogleCalendarOAuthCallback }) => {
           const result = await consumeGoogleCalendarOAuthCallback(nativeResult);
@@ -100,7 +108,8 @@ export function useWorkspaceShellEffects(deps: WorkspaceShellEffectsDeps): void 
           }
           if (result.error) {
             setGoogleAuthConnected(false);
-            setStatusMessage(result.error);
+            logDiagnosticEvent({ level: 'warn', category: 'runtime', message: result.error });
+            setStatusMessage('Google Calendar did not connect. Try connecting again.');
             return;
           }
           if (!result.user) return;
@@ -111,8 +120,8 @@ export function useWorkspaceShellEffects(deps: WorkspaceShellEffectsDeps): void 
           // Deliberately silent: no callback in the URL is the normal case, not an error.
         });
     };
-    finish();
-    const stopOAuth = subscribeOAuthRedirect(finish);
+    finishCalendarOAuthCallback();
+    const stopOAuth = subscribeOAuthRedirect(finishCalendarOAuthCallback);
     return () => {
       cancelled = true;
       stopOAuth();
@@ -152,17 +161,17 @@ export function useWorkspaceShellEffects(deps: WorkspaceShellEffectsDeps): void 
     syncOperationsRef,
   ]);
 
-  // Sync light/dark class and resolved warm/custom CSS variables on <html>
+  // Sync light/dark class, resolved warm/custom CSS variables, and display readability prefs on <html>
   useEffect(() => {
-    if (!snapshot) return;
     const root = document.documentElement;
-    if (snapshot.settings.themeMode === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    if (!snapshot) {
+      const initialPrefs = readDisplayPrefs();
+      if (initialPrefs.barnSunlight) {
+        root.classList.remove('dark');
+      }
+      applyDisplayPrefsToDocument(initialPrefs, document);
+      return;
     }
-    // The chrome (status bar, installed window) follows the app's own choice, not the OS preference.
-    syncThemeColorMeta(snapshot.settings.themeMode);
     const vars = resolveThemeCssVariables(
       snapshot.settings.themeMode,
       snapshot.settings.customColors
@@ -170,13 +179,36 @@ export function useWorkspaceShellEffects(deps: WorkspaceShellEffectsDeps): void 
     for (const [prop, val] of Object.entries(vars)) {
       root.style.setProperty(prop, val);
     }
+    const applyDisplayAndChrome = () => {
+      const displayPrefs = readDisplayPrefs();
+      // Pause `.dark` while Barn Sunlight is ON so `dark:*` utilities never paint pale ink on white paper.
+      root.classList.toggle('dark', snapshot.settings.themeMode === 'dark' && !displayPrefs.barnSunlight);
+      // Restore the mode's theme-color first; applyDisplayPrefsToDocument overrides to white when Sunlight is ON.
+      syncThemeColorMeta(snapshot.settings.themeMode);
+      applyDisplayPrefsToDocument(displayPrefs, document);
+    };
+    applyDisplayAndChrome();
+    const prefsKey = getScopedDisplayPrefsStorageKey();
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === prefsKey) {
+        applyDisplayAndChrome();
+      }
+    };
+    window.addEventListener(DISPLAY_PREFS_CHANGE_EVENT, applyDisplayAndChrome);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(DISPLAY_PREFS_CHANGE_EVENT, applyDisplayAndChrome);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, [snapshot]);
 
   // Auto-clear transient status banner after 5s. A repeated identical notice gets a new id,
   // so it restarts this timer instead of inheriting the first notice's remaining time.
   useEffect(() => {
     if (!statusMessage) return;
-    const timer = setTimeout(() => setStatusMessage(null), 5000);
+    // The interrupted-action line stays until the keeper presses Dismiss.
+    if (isInterruptedActionNotice(statusMessage)) return;
+    const timer = setTimeout(() => setStatusMessage(null), STATUS_MESSAGE_DURATION_MS);
     return () => clearTimeout(timer);
   }, [statusMessage, statusMessageId, setStatusMessage]);
 }

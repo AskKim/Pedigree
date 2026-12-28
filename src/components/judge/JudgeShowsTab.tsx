@@ -9,9 +9,14 @@
  * every handler, submit lock and piece of state; this module renders the same element tree in the
  * same order and keeps the same guards, formatting and copy.
  */
-import type { useAsyncKeyedLock } from '../../utils/useAsyncSubmitLock';
-import { Building2, Calendar, Check, Edit3, MapPin, Plus, Printer, Receipt, Search, Trash2 } from 'lucide-react';
-import { evaluateJudgeAssignmentFinancials } from '../../domain/judgeNotebook';
+import type { useAsyncKeyedLock } from '@utils/useAsyncSubmitLock';
+import { Building2, Calendar, Car, Check, Edit3, MapPin, Plus, Printer, Receipt, Search, Trash2 } from 'lucide-react';
+import { isAppRouteEnabled } from '@app/ModuleHider';
+import {
+  evaluateJudgeAssignmentFinancials,
+  type JudgeNotebookSummary,
+  type JudgeQuickFilterMode,
+} from '../../domain/judgeNotebook';
 import { ConfirmDeletePrompt } from '../ConfirmDeletePrompt';
 import { formatCurrencyCents, formatReadableDate, JUDGE_BID_STATUSES, JUDGE_CONTRACT_STATUSES, JudgeAssignment, JudgeBidStatus, JudgeClubContact, JudgeContractStatus, JudgeExpense, todayDateIso } from '../../domain/models';
 import type { JudgeTabId } from './judgeNotebookTypes';
@@ -31,14 +36,19 @@ export interface JudgeShowsTabProps {
   handleOpenNewExpense: (assignmentId?: string) => void;
   handleQuickAssignmentPatch: (assignment: JudgeAssignment, patch: Partial<JudgeAssignment>, lockKey: string) => void;
   mileageLogById: Map<string, MileageLog>;
+  onOpenEconomics?: (() => void) | undefined;
+  quickFilterCounts: { all: number; pendingContract: number; unpaidFee: number };
+  quickFilterMode: JudgeQuickFilterMode;
   searchQuery: string;
   setActiveTab: Dispatch<SetStateAction<JudgeTabId>>;
   setBidStatusFilter: Dispatch<SetStateAction<"all" | JudgeBidStatus>>;
   setConfirmDeleteAssignmentId: Dispatch<SetStateAction<string | null>>;
   setContractStatusFilter: Dispatch<SetStateAction<"all" | JudgeContractStatus>>;
   setPreviewContractAssignmentId: Dispatch<SetStateAction<string | null>>;
+  setQuickFilterMode: Dispatch<SetStateAction<JudgeQuickFilterMode>>;
   setSearchQuery: Dispatch<SetStateAction<string>>;
   setTimeframeFilter: Dispatch<SetStateAction<"all" | "past" | "unpaid" | "upcoming">>;
+  summary: JudgeNotebookSummary;
   timeframeFilter: "all" | "past" | "unpaid" | "upcoming";
   getBidStatusToneClass: (status: JudgeBidStatus) => string;
   judgeExpenses: JudgeExpense[];
@@ -59,28 +69,91 @@ export function JudgeShowsTab({
   handleOpenNewExpense,
   handleQuickAssignmentPatch,
   mileageLogById,
+  onOpenEconomics,
+  quickFilterCounts,
+  quickFilterMode,
   searchQuery,
   setActiveTab,
   setBidStatusFilter,
   setConfirmDeleteAssignmentId,
   setContractStatusFilter,
   setPreviewContractAssignmentId,
+  setQuickFilterMode,
   setSearchQuery,
   setTimeframeFilter,
+  summary,
   timeframeFilter,
   getBidStatusToneClass,
   judgeExpenses,
   mileageLogs,
   onDeleteJudgeAssignment,
 }: JudgeShowsTabProps) {
+  const economicsEnabled = isAppRouteEnabled('economics') && Boolean(onOpenEconomics);
+  const safeMoney = (cents: number) =>
+    formatCurrencyCents(Number.isFinite(cents) ? cents : 0, currencyCode);
+
   return (
     <>
 {/* TAB 1: SHOWS & BIDS */}
 {activeTab === 'assignments' && (
   <section className="space-y-4">
+    <dl
+      aria-label={`Financial summary for ${summary.yearLabel}`}
+      className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 bg-[var(--workspace-surface)] border border-[var(--workspace-border)] rounded-2xl p-3.5 text-sm"
+    >
+      <div>
+        <dt className="text-[var(--workspace-muted)] text-sm">Gross Fees</dt>
+        <dd className="font-mono font-semibold tabular-nums">{safeMoney(summary.grossFeesCents)}</dd>
+      </div>
+      <div>
+        <dt className="text-[var(--workspace-muted)] text-sm">Unpaid Fees</dt>
+        <dd className="font-mono font-semibold tabular-nums">{safeMoney(summary.unpaidFeesCents)}</dd>
+      </div>
+      <div>
+        <dt className="text-[var(--workspace-muted)] text-sm">Expenses</dt>
+        <dd className="font-mono font-semibold tabular-nums">{safeMoney(summary.totalExpensesCents)}</dd>
+      </div>
+      <div>
+        <dt className="text-[var(--workspace-muted)] text-sm">Net</dt>
+        <dd className="font-mono font-semibold tabular-nums">{safeMoney(summary.netJudgingEarningsCents)}</dd>
+      </div>
+    </dl>
+
+    <div
+      role="group"
+      aria-label="Filter judge assignments"
+      className="flex flex-wrap items-center gap-2"
+    >
+      {(
+        [
+          { id: 'all', label: `All (${quickFilterCounts.all})` },
+          { id: 'pending-contract', label: `Pending Contract (${quickFilterCounts.pendingContract})` },
+          { id: 'unpaid-fee', label: `Unpaid Fee (${quickFilterCounts.unpaidFee})` },
+        ] as const
+      ).map((chip) => {
+        const active = quickFilterMode === chip.id;
+        return (
+          <button
+            key={chip.id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => setQuickFilterMode(chip.id)}
+            className={`min-h-11 px-3.5 py-2 rounded-xl border text-sm font-semibold inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)] ${
+              active
+                ? 'bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] border-[var(--workspace-sage)]'
+                : 'bg-[var(--workspace-surface)] text-[var(--workspace-muted)] border-[var(--workspace-border)] hover:text-[var(--workspace-ink)] hover:bg-[var(--workspace-subtle)]'
+            }`}
+          >
+            {active && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
+            <span>{chip.label}</span>
+          </button>
+        );
+      })}
+    </div>
+
     <div className="bg-[var(--workspace-surface)] border border-[var(--workspace-border)] rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2 flex-1">
-        <div className="relative flex-1 min-w-[200px]">
+        <div className="relative flex-1 min-w-0 sm:min-w-[200px]">
           <Search
             className="w-4 h-4 text-[var(--workspace-muted)] absolute left-3 top-1/2 -translate-y-1/2"
             aria-hidden="true"
@@ -244,11 +317,21 @@ export function JudgeShowsTab({
                       setActiveTab('expenses');
                       handleOpenNewExpense(a.id);
                     }}
-                    className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[var(--workspace-border)] hover:bg-[var(--workspace-subtle)] text-xs font-medium inline-flex items-center gap-1.5"
+                    className="min-h-11 px-3 py-1.5 rounded-xl border border-[var(--workspace-border)] hover:bg-[var(--workspace-subtle)] text-xs font-medium inline-flex items-center gap-1.5"
                   >
                     <Receipt className="w-3.5 h-3.5 text-[var(--workspace-sage)]" aria-hidden="true" />
                     <span>+ Expense</span>
                   </button>
+                  {economicsEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenEconomics?.()}
+                      className="min-h-11 px-3 py-1.5 rounded-xl border border-[var(--workspace-border)] hover:bg-[var(--workspace-subtle)] text-xs font-medium inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)]"
+                    >
+                      <Car className="w-3.5 h-3.5 text-[var(--workspace-sage)]" aria-hidden="true" />
+                      <span>Log Mileage</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleOpenEditAssignment(a)}
@@ -348,7 +431,12 @@ export function JudgeShowsTab({
                         Mark Contract Signed
                       </button>
                     )}
-                  {a.judgingFeeCents + a.perDiemCents > 0 && (
+                  {((Number.isFinite(a.judgingFeeCents) && a.judgingFeeCents > 0
+                    ? a.judgingFeeCents
+                    : 0) +
+                    (Number.isFinite(a.perDiemCents) && a.perDiemCents > 0
+                      ? a.perDiemCents
+                      : 0)) > 0 && (
                     <button
                       type="button"
                       onClick={() =>

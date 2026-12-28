@@ -18,6 +18,8 @@
  * Wiring: docs/WIRING_GUIDE.md § 1 — receives the adapter and bridge, hands each slice its ports.
  */
 
+import { requireAdapter, todayDateIso } from '../domain/models/helpers';
+
 import {
   useCallback,
   useEffect,
@@ -38,6 +40,8 @@ import { PEDIGREE_PREVIEW_DEFAULT_GENERATIONS } from '../domain/pedigreeDepthRul
 
 import { PEDIGREE_APP_CONFIG } from '../app/ModuleHider';
 import { clearSaveFailureNotice, recordSaveFailure } from '../app/saveFailureNoticeStore';
+import { publishSpeciesDueCounts } from '../app/speciesDueCountsStore';
+import { computeDueCountsBySpecies } from '../domain/speciesDueCounts';
 import { LastBackupMeta } from '../domain/backupStatus';
 import type {
   ColdStoreIndexEntry,
@@ -47,10 +51,12 @@ import { CoiAnalysis } from '../domain/pedigreeCalculator';
 import { SyncConflictEntry, SyncOperation } from '../domain/syncOutbox';
 import {
   allocateNextLogicalCounter,
+  runWithLogicalCounterLock,
   queueSyncOperations,
   BackupSyncStatus,
   clearAllSyncStateInIdb,
   getOrCreateLocalDeviceId,
+  appendSyncConflictsToIdb,
   saveSyncConflictInIdb,
 } from '../storage/localSyncChannels';
 import {
@@ -69,9 +75,13 @@ import {
   getAdjustedNowIsoUtc,
   getEffectiveOnlineStatus,
   isQuotaExceededError,
+  readStorageFullKnown,
   RollingBackupMeta,
+  SafetyBackupFailedError,
+  STORAGE_FULL_BANNER_MESSAGE,
   StorageProtectionStatus,
   useConnectivityStatus,
+  writeStorageFullKnown,
 } from '../storage/storageProtection';
 import {
   isOpfsSupported,
@@ -85,7 +95,7 @@ import {
   getDefaultPedigreeBridge,
 } from '../app/pedigreeAppWiring';
 import { setActiveWorkspaceAdapter } from '../storage/activeWorkspaceAdapter';
-import type { IPlatformBridge } from '@engine/bridge';
+import type { IPlatformBridge } from '@engine/bridge/index';
 import type { PendingGoogleCalendarSync } from '../domain/calendarExport';
 import {
   clearPhotoCache,
@@ -182,7 +192,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
   const adapterRef = useRef<StorageAdapter | null>(options?.storageAdapter ?? null);
   if (!adapterRef.current) {
     adapterRef.current = createPedigreeDomainStorageAdapter({ bridge: activeBridge });
-    // Publish the handle the Admin Storage Stress port reads (`src/storage/activeWorkspaceAdapter`),
+    // Publish the handle the Admin Storage Stress port reads (`src/storage/activeWorkspaceAdapter.ts`),
     // so that page reaches the open adapter without a new key in the store every cold start pays
     // for. Nothing else may import that module (`npm run verify:active-adapter`).
     setActiveWorkspaceAdapter(adapterRef.current);
@@ -233,6 +243,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
       }, 5000);
       return () => clearInterval(interval);
     }
+    return undefined;
   }, []);
   const [route, setRoute] = useState<WorkspaceRoute>('home');
   const [memoScope, setMemoScope] = useState<'species' | 'all'>('species');
@@ -251,6 +262,9 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
   const activeSpeciesNameRef = useRef<string>(activeSpeciesName);
   activeSpeciesNameRef.current = activeSpeciesName;
   const [selectedAnimalId, setSelectedAnimalId] = useState<string | null>(null);
+  /** Animal whose detail owns the current history entry, so Back returns to the herd list. */
+  const detailHistoryRef = useRef<string | null>(null);
+  const detailPopRef = useRef(false);
   const [pedigreeAnimalId, setPedigreeAnimalId] = useState<string | null>(null);
   const [pedigreeGenerations, setPedigreeGenerations] = useState<PedigreeGenerationDepth>(
     PEDIGREE_PREVIEW_DEFAULT_GENERATIONS
@@ -272,7 +286,9 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     setStatusMessageState(value);
     setStatusMessageId((id) => id + 1);
   }, []);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(() =>
+    readStorageFullKnown() ? STORAGE_FULL_BANNER_MESSAGE : null
+  );
   // The newer-database warning sits beside the error rather than inside it: an unrelated error must not
   // overwrite it out of existence, and dismissing the warning must not clear a real error.
   const [startupSchemaNotice, setStartupSchemaNotice] = useState<string | null>(null);
@@ -322,14 +338,15 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     nextEntityRev,
     clearMaxRevIndex,
     syncOperationsHydratedRef,
-  } = useSyncOutbox({ syncOperationsRef, setSyncOperations });
+  } = useSyncOutbox({ syncOperationsRef, setSyncOperations, deviceId });
 
   const enqueueStoreMutation = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
-    const run = async () => {
-      await syncStaleAndReload(adapterRef.current!, reloadFromAdapterSilentlyRef.current);
-      return task();
-    };
-    const next = writeQueueRef.current.then(run, run);
+    const runQueuedWrite = async () =>
+      runWithLogicalCounterLock(async () => {
+        await syncStaleAndReload(requireAdapter(adapterRef), reloadFromAdapterSilentlyRef.current);
+        return task();
+      });
+    const next = writeQueueRef.current.then(runQueuedWrite, runQueuedWrite);
     // Keep queue chain alive even if an individual write rejects
     writeQueueRef.current = next.then(
       () => undefined,
@@ -349,7 +366,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
   // Persistence primitives: revision index, mutation queue, toasts and failure reporting
   // =============================================================================================
 
-  const reportPersistenceFailure = useCallback((actionLabel: string, err: unknown) => {
+  const reportPersistenceFailure = useCallback((actionLabel: string, err: unknown, options?: { partial?: boolean }) => {
     if (err instanceof BackgroundPausedError || (err as { name?: string })?.name === 'BackgroundPausedError') {
       const paused = err as BackgroundPausedError;
       const isSeverity = Boolean(paused.severityIssue);
@@ -378,14 +395,28 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
       message: `${actionLabel} failed`,
       error: err,
     });
-    setStatusMessage(null);
+    // A restore verification line set just before this failure stays on screen beside the banner.
+    if (!(err instanceof Error && /^Restore.*verification failed/.test(err.message))) {
+      setStatusMessage(null);
+    }
     // Also put a short line where the save was made: on a long screen the banner above it is off
     // screen, and the keeper walks away thinking the save worked.
     recordSaveFailure(actionLabel);
-    if (quotaHit) {
+    if (err instanceof SafetyBackupFailedError) {
+      // The typed safety-backup refusal carries its own keeper sentence: nothing changed, and
+      // the two ways out (free space, or download a backup file first).
+      setErrorMessage(err.message);
+    } else if (options?.partial) {
+      // The main record is on disk; only a finishing step failed. Never claim nothing was saved.
+      if (quotaHit) writeStorageFullKnown();
+      setErrorMessage(
+        `Partly saved: the main record for ${actionLabel} is saved here, but a finishing step failed. ` +
+          'Check the record before trying again so nothing is entered twice.'
+      );
+    } else if (quotaHit) {
       // The settled sentence for a full browser store: what happened, then the way out.
-      const msg = `This app's storage in this browser is full. Free some space, or export a backup first.`;
-      setErrorMessage(msg);
+      writeStorageFullKnown();
+      setErrorMessage(STORAGE_FULL_BANNER_MESSAGE);
     } else if (memoryHit) {
       const msg = `Low memory while trying to ${actionLabel}. Close tabs, or use Settings -> Device Storage, Photos & Memory -> Compact View · 960px.`;
       setErrorMessage(msg);
@@ -405,9 +436,9 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
       // The save's own success notice clears `errorMessage`, so the outbox failure needs a
       // notice of its own: the edit is durable locally, but nothing queued it for a peer.
       emitAsyncErrorToast({
-        title: 'Sync queue write failed',
+        title: 'Could not queue this edit for other devices',
         detail:
-          'This edit was saved on this device, but the sync outbox could not store it, so peers will not receive it from this save.',
+          'This edit was saved here. Export a backup to move it.',
         severity: 'error',
         category: 'storage',
         sticky: true,
@@ -573,6 +604,47 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     }
   }, [activeBridge, route, isLoading, addressBarHrefFor]);
 
+  // Opening an animal pushes one history entry; Back pops it and lands on the herd list the
+  // keeper came from instead of skipping to Home. Switching animals replaces the entry, and
+  // closing the detail in-app steps back over it so no dead entry is left behind.
+  useEffect(() => {
+    if (isLoading || typeof window === 'undefined') return;
+    if (activeBridge.getCapabilities().hasNativeBridge) return;
+    try {
+      if (selectedAnimalId && route === 'herd') {
+        if (detailHistoryRef.current === selectedAnimalId) return;
+        const state = { pedigreeRoute: 'herd' as WorkspaceRoute, pedigreeAnimalDetail: selectedAnimalId };
+        if (detailHistoryRef.current) {
+          window.history.replaceState(state, '', addressBarHrefFor('herd'));
+        } else {
+          window.history.pushState(state, '', addressBarHrefFor('herd'));
+        }
+        detailHistoryRef.current = selectedAnimalId;
+      } else if (!selectedAnimalId && detailHistoryRef.current) {
+        const was = detailHistoryRef.current;
+        detailHistoryRef.current = null;
+        const current = window.history.state as { pedigreeAnimalDetail?: string } | null;
+        if (route === 'herd' && current?.pedigreeAnimalDetail === was && !detailPopRef.current) {
+          window.history.back();
+        }
+        detailPopRef.current = false;
+      } else if (selectedAnimalId && route !== 'herd') {
+        detailHistoryRef.current = null;
+      }
+    } catch {
+      // Ignore history restriction
+    }
+  }, [activeBridge, selectedAnimalId, route, isLoading, addressBarHrefFor]);
+
+  // Android/native Back closes the animal detail before it steps routes.
+  useEffect(() => {
+    if (!selectedAnimalId || route !== 'herd') return undefined;
+    return activeBridge.registerBackHandler(() => {
+      setSelectedAnimalId(null);
+      return true;
+    }, 5);
+  }, [activeBridge, selectedAnimalId, route]);
+
   useEffect(() => {
     if (typeof window === 'undefined' || activeBridge.getCapabilities().hasNativeBridge) return;
     const onPopState = (event: PopStateEvent) => {
@@ -580,9 +652,38 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
       // A fragment-only move (a `#id` link, or a typed hash) is not a route step: the screen stays
       // put and reads the hash itself. Without this, every in-page anchor bounced the keeper back.
       if (!event.state && window.location.hash) return;
-      const state = event.state as { pedigreeRoute?: WorkspaceRoute; pedigreeModal?: boolean } | null;
+      const state = event.state as {
+        pedigreeRoute?: WorkspaceRoute;
+        pedigreeModal?: boolean;
+        pedigreeAnimalDetail?: string;
+      } | null;
       if (state && state.pedigreeModal) {
         return;
+      }
+      const stackTop = routeHistoryRef.current[routeHistoryRef.current.length - 1];
+      if (state?.pedigreeAnimalDetail && state.pedigreeRoute === 'herd') {
+        // Forward back into an animal detail.
+        detailHistoryRef.current = state.pedigreeAnimalDetail;
+        detailPopRef.current = true;
+        setSelectedAnimalId(state.pedigreeAnimalDetail);
+        if (stackTop !== 'herd') {
+          skippedHistoryRouteRef.current = 'herd';
+          setRoute('herd');
+        }
+        return;
+      }
+      if (detailHistoryRef.current && !state?.pedigreeAnimalDetail) {
+        // Back out of the detail: stay on the herd list.
+        detailHistoryRef.current = null;
+        detailPopRef.current = true;
+        setSelectedAnimalId(null);
+        if (!state?.pedigreeRoute || state.pedigreeRoute === 'herd' || stackTop === 'herd') {
+          if (state?.pedigreeRoute === 'herd' && stackTop !== 'herd') {
+            skippedHistoryRouteRef.current = 'herd';
+            setRoute('herd');
+          }
+          return;
+        }
       }
       const stack = routeHistoryRef.current;
       // If a modal history entry popped back to the already-active route, keep route stack intact
@@ -698,6 +799,8 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
       setSelectedAnimalId(null);
       setPedigreeAnimalId(null);
       setHighlightedTaskId(null);
+      setHighlightedCageId(null);
+      setPreselectedGrowthAnimalIds(null);
       setMemoScope('species');
       setRoute(targetRoute);
       if (typeof window !== 'undefined') {
@@ -727,6 +830,17 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     selectedAnimalId,
   });
 
+  const dueTodayIso = todayDateIso();
+  const snapshotTasks = snapshot?.tasks;
+  const speciesDueCounts = useMemo(
+    () => (snapshotTasks ? computeDueCountsBySpecies(snapshotTasks, dueTodayIso) : {}),
+    [snapshotTasks, dueTodayIso]
+  );
+
+  useEffect(() => {
+    publishSpeciesDueCounts(speciesDueCounts);
+  }, [speciesDueCounts]);
+
   const activeSpeciesData: ActiveSpeciesData | null = useMemo(() => {
     if (!baseSpeciesData) return null;
     return {
@@ -743,8 +857,6 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
   // =============================================================================================
 
   const {
-    effectiveLastBackupMeta,
-    effectiveBackupSnoozedUntilMs,
     backupStatus,
     hydrateSnapshotForExport,
     mirrorSnapshotToNativeVaultIfWrapped,
@@ -771,7 +883,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
       createSliceRestorePorts({
         wipedRecoveryDetected: Boolean(wipedRecoveryContext?.detected),
         saveSafetyRollingBackup,
-        replaceSnapshot: (snap) => adapterRef.current!.replaceSnapshot(snap),
+        replaceSnapshot: (snap) => requireAdapter(adapterRef).replaceSnapshot(snap),
         clearPhotoCache: () => clearPhotoCache(photoCacheRef),
         clearLocalSyncAndBackupReminderState,
         clearWipedRecoveryContext: () => setWipedRecoveryContext(null),
@@ -903,7 +1015,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
 
   const { saveSpeciesProfile } = useSpeciesProfileActions({
     ...sliceCorePorts,
-    getAdapter: () => adapterRef.current!,
+    getAdapter: () => requireAdapter(adapterRef),
     activeSpeciesName,
     setActiveSpeciesName,
   });
@@ -987,6 +1099,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
   const {
     saveAnimal,
     archiveAnimals,
+    restoreAnimalsForUndo,
     deleteAnimalsBatch,
     deleteAnimal,
     addOptimizedAnimalPhotos,
@@ -1027,7 +1140,6 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     completeBreedingTaskWithOutcome,
     deleteBreeding,
     saveTask,
-    downloadOfflineIcsForTasks,
   } = useBreedingAndTasks({
     ...sliceCorePorts,
     snapshot,
@@ -1070,7 +1182,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
   // Care logs
   // =============================================================================================
 
-  const { addCareLog, updateCareLog, commitBenchEntry, deleteCareLog } = useCareLogActions({
+  const { addCareLog, updateCareLog, commitBenchEntry, revertBenchEntry, deleteCareLog } = useCareLogActions({
     ...sliceCorePorts,
     adapterRef,
     snapshot,
@@ -1138,6 +1250,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     snapshot,
     photoCacheRef,
     saveSafetyRollingBackup,
+    refreshVaultAndColdStore,
     activeSpeciesNameRef,
     clearLocalSyncAndBackupReminderState,
     setWipedRecoveryContext,
@@ -1159,10 +1272,11 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     setSyncOperations,
     nextEntityRev: (entityUuid) => nextEntityRev(entityUuid),
     loadSyncOperations: loadSyncOperationsFromIdbAndIndex,
-    replaceSnapshot: (snap) => adapterRef.current!.replaceSnapshot(snap),
+    replaceSnapshot: (snap) => requireAdapter(adapterRef).replaceSnapshot(snap),
     replaceSyncOperations: replaceSyncOperationsWithRetention,
     rebuildMaxRevIndex,
     saveConflict: saveSyncConflictInIdb,
+    saveConflicts: appendSyncConflictsToIdb,
   });
 
   const { dismissSyncConflict } = useSyncConflictDismissal({
@@ -1197,7 +1311,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     ...sliceCorePorts,
     ...restorePorts,
     readCommittedSnapshot: () =>
-      adapterRef.current!.loadSnapshot({ lightweightPhotos: true }),
+      requireAdapter(adapterRef).loadSnapshot({ lightweightPhotos: true }),
   });
 
   const {
@@ -1217,7 +1331,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     refreshStorageStatus,
     recordBackupExport,
     readCommittedSnapshot: () =>
-      adapterRef.current!.loadSnapshot({ lightweightPhotos: true }),
+      requireAdapter(adapterRef).loadSnapshot({ lightweightPhotos: true }),
   });
 
   // =============================================================================================
@@ -1235,7 +1349,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
         ? adapterRef.current.loadSnapshot({ lightweightPhotos: true })
         : Promise.resolve(snapshotRef.current),
     hydrateSnapshotForExport,
-    replaceSnapshot: (snap) => adapterRef.current!.replaceSnapshot(snap),
+    replaceSnapshot: (snap) => requireAdapter(adapterRef).replaceSnapshot(snap),
     clearPhotoCache: () => clearPhotoCache(photoCacheRef),
     selectedAnimalId,
     pedigreeAnimalId,
@@ -1259,8 +1373,6 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     importDeltaOperations,
     reconcileP2pOutboxOps,
     buildLocalDeltaJsonPayload,
-    executeCloudAppFolderSync,
-    scheduleBackgroundCloudSync,
     runManualCloudSyncNow,
     resetAndRetryCloudSync,
     dismissCloudCircuitBreakerWarning,
@@ -1277,6 +1389,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     startFreshAfterWipedRecovery,
     startOverEmptyAfterWipedRecovery,
     applyPlatformImportPreview,
+    rollbackImportBatch,
     exportSqliteBytes,
     inspectSqliteRestoreBytes,
     importSqliteBytes,
@@ -1398,8 +1511,9 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
         clearSelectedAnimal: () => setSelectedAnimalId(null),
         requestHerdConflictView: () => setRequestedHerdConflictNonce((n) => n + 1),
         navigateToHerd: () => setRoute('herd'),
+        selectSpeciesWorkspace,
       }),
-    [setActiveSpeciesName, setRequestedHerdConflictNonce, setRoute]
+    [setActiveSpeciesName, setRequestedHerdConflictNonce, setRoute, selectSpeciesWorkspace]
   );
 
   return {
@@ -1507,6 +1621,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     ignoreAnimalConflicts,
     restoreAnimalConflictAlert,
     archiveAnimals,
+    restoreAnimalsForUndo,
     deleteAnimalsBatch,
     migrateAnimalsSpecies,
     addOptimizedAnimalPhotos,
@@ -1545,6 +1660,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     googleCalendars,
     googleSyncBusy,
     pendingCalendarSync,
+    setPendingCalendarSync,
     connectGoogleCalendar,
     disconnectGoogleCalendar,
     refreshGoogleCalendars,
@@ -1559,6 +1675,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     addCareLog,
     updateCareLog,
     commitBenchEntry,
+    revertBenchEntry,
     deleteCareLog,
     saveShow,
     deleteShow,
@@ -1606,6 +1723,7 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
     importJsonBackup,
     importBackupArchiveBytes,
     applyPlatformImportPreview,
+    rollbackImportBatch,
     exportSqliteBytes,
     inspectSqliteRestoreBytes,
     importSqliteBytes,
@@ -1624,3 +1742,4 @@ export function useWorkspaceStore(options?: UseWorkspaceStoreOptions) {
 
 /** Public shape of the store context value; keeps the decomposition honest at the type level. */
 export type WorkspaceStore = ReturnType<typeof useWorkspaceStore>;
+

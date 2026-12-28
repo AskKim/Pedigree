@@ -24,7 +24,6 @@
  * built from the snapshot and the silent summary-grid patch. Everything else is a plain `store.*`
  * call at its use site, so the hub keeps no flat action list of its own.
  */
-import { formatSystemTaskTitle } from '../domain/calendarExport';
 import type {
   SpeciesHubBlockId,
   WorkspaceSnapshot,
@@ -46,7 +45,7 @@ import type {
 } from '../hooks/workspaceStore/storeFacades';
 
 /** The facade groups the shell hands the dashboard. */
-export type SpeciesDashboardStoreSources =
+type SpeciesDashboardStoreSources =
   Omit<WorkspaceStoreShellFacade, 'snapshot' | 'activeSpeciesData'> &
     WorkspaceStoreAnimalFacade &
     WorkspaceStorePhotoFacade &
@@ -91,6 +90,7 @@ export type SpeciesDashboardStore = Pick<
   | 'reconcileP2pOutboxOps'
   | 'reorderSpeciesHubBlocks'
   | 'rescheduleTask'
+  | 'saveAnimal'
   | 'saveCage'
   | 'saveShow'
   | 'saveSpeciesProfile'
@@ -188,13 +188,12 @@ export function bindSpeciesDashboardActions(
       void store.reorderSpeciesHubBlocks(activeSpeciesName, orderedIds);
     },
     onExportTaskToCalendar: (task: WorkspaceTask) => {
-      store.exportTasksToCalendar(
-        [task],
-        formatSystemTaskTitle(task, snapshot.settings.calendarSync, snapshot)
+      void import('../domain/calendarExport').then((calendarExport) =>
+        store.exportTasksToCalendar(
+          [task],
+          calendarExport.formatSystemTaskTitle(task, snapshot.settings.calendarSync, snapshot)
+        )
       );
-    },
-    onHideSummaryGrid: () => {
-      void store.updateSettings({ showHomeSummaryGrid: false }, { silent: true });
     },
     onLocateConflicts: () => store.locateConflictsInHerd(activeSpeciesName),
   };

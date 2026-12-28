@@ -14,7 +14,7 @@ import type { Database } from 'sql.js';
 import { assertSchemaNotFromFuture } from '../domain/models';
 import { PEDIGREE_SQLITE_SCHEMA } from './sqliteSchema';
 
-export const SQLITE_SCHEMA_VERSION = 18;
+export const SQLITE_SCHEMA_VERSION = 20;
 
 /** Tables the migration-failure rescue streams out, in this order, when no snapshot can be read. */
 const SALVAGE_TABLE_NAMES = ['animals', 'species_profiles'] as const;
@@ -72,6 +72,7 @@ const ALTER_STATEMENTS: readonly string[] = [
       "for_sale INTEGER NOT NULL DEFAULT 0",
       "asking_price_cents INTEGER NOT NULL DEFAULT 0",
       "sale_notes TEXT NOT NULL DEFAULT ''",
+      "deleted_at_iso TEXT NOT NULL DEFAULT ''",
     ]),
     ...alterTable('breedings', [
       "service_fee_cents INTEGER NOT NULL DEFAULT 0",
@@ -110,7 +111,10 @@ const ALTER_STATEMENTS: readonly string[] = [
       "last_maintenance_date_iso TEXT NOT NULL DEFAULT ''",
     ]),
     ...alterTable('shows', ["results_json TEXT NOT NULL DEFAULT '[]'"]),
-    ...alterTable('workspace_tasks', ["start_date_iso TEXT NOT NULL DEFAULT ''"]),
+    ...alterTable('workspace_tasks', [
+      "start_date_iso TEXT NOT NULL DEFAULT ''",
+      "assignee_zone TEXT NOT NULL DEFAULT ''",
+    ]),
     ...alterTable('species_profiles', ["ear_number_uniqueness TEXT NOT NULL DEFAULT 'Sex'"]),
     ...alterTable('animals', [
       "needs_fix_later INTEGER NOT NULL DEFAULT 0",
@@ -123,6 +127,7 @@ const ALTER_STATEMENTS: readonly string[] = [
     ]),
     ...alterTable('species_profiles', ["record_stillborn_offspring INTEGER NOT NULL DEFAULT 0"]),
     ...alterTable('care_logs', ["body_condition_scale INTEGER NOT NULL DEFAULT 0"]),
+    ...alterTable('animals', ["extra_json TEXT NOT NULL DEFAULT '{}'"]),
 ];
 
 export interface SqliteSchemaAlterColumn {
@@ -142,11 +147,6 @@ export function applySchemaMigrations(
   db: Database,
   options?: { force?: boolean }
 ): boolean {
-  const currentVersion = readSqliteUserVersion(db);
-  if (!options?.force && currentVersion >= SQLITE_SCHEMA_VERSION) {
-    return false;
-  }
-
   const tableColumnsCache = new Map<string, Set<string>>();
   const getTableColumns = (tableName: string): Set<string> => {
     let cols = tableColumnsCache.get(tableName);
@@ -167,6 +167,19 @@ export function applySchemaMigrations(
     }
     return cols;
   };
+
+  const currentVersion = readSqliteUserVersion(db);
+  if (!options?.force && currentVersion >= SQLITE_SCHEMA_VERSION) {
+    if (currentVersion === SQLITE_SCHEMA_VERSION) {
+      const taskCols = getTableColumns('workspace_tasks');
+      if (taskCols.size > 0 && !taskCols.has('assignee_zone')) {
+        db.run("ALTER TABLE workspace_tasks ADD COLUMN assignee_zone TEXT NOT NULL DEFAULT '';");
+        taskCols.add('assignee_zone');
+        return true;
+      }
+    }
+    return false;
+  }
 
   let inTransaction = false;
   try {
@@ -199,7 +212,7 @@ export function applySchemaMigrations(
       (column) => column.startsWith('offloaded_') && column.endsWith('_key') && column !== 'offloaded_cold_key'
     );
     if (previousKeyColumn) {
-      db.run(`ALTER TABLE animals RENAME COLUMN ${previousKeyColumn} TO offloaded_cold_key;`);
+      db.run(`ALTER TABLE animals RENAME COLUMN "${previousKeyColumn.replace(/"/g, '""')}" TO offloaded_cold_key;`);
       // The DDL below clears this cache before the ALTER pass reads it again.
     }
 

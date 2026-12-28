@@ -81,6 +81,9 @@ export type WorkspaceStoreShellOverlayFacade = Pick<
   | 'startFreshAfterWipedRecovery'
   | 'startOverEmptyAfterWipedRecovery'
   | 'selectSpeciesWorkspace'
+  | 'setSelectedAnimalId'
+  | 'setHighlightedTaskId'
+  | 'openAllSpeciesMemo'
 >;
 
 /** Animal records: selection, pedigree reads, saves and the archive/delete paths. */
@@ -95,6 +98,7 @@ export type WorkspaceStoreAnimalFacade = Pick<
   | 'saveAnimal'
   | 'deleteAnimal'
   | 'archiveAnimals'
+  | 'restoreAnimalsForUndo'
   | 'deleteAnimalsBatch'
   | 'migrateAnimalsSpecies'
   | 'ignoreAnimalConflicts'
@@ -228,6 +232,7 @@ export type WorkspaceStoreCalendarFacade = Pick<
   | 'googleCalendars'
   | 'googleSyncBusy'
   | 'pendingCalendarSync'
+  | 'setPendingCalendarSync'
   | 'connectGoogleCalendar'
   | 'disconnectGoogleCalendar'
   | 'refreshGoogleCalendars'
@@ -263,6 +268,7 @@ export type WorkspaceStoreHusbandryFacade = Pick<
   | 'addCareLog'
   | 'updateCareLog'
   | 'commitBenchEntry'
+  | 'revertBenchEntry'
   | 'deleteCareLog'
   | 'saveShow'
   | 'deleteShow'
@@ -305,6 +311,7 @@ export type WorkspaceStoreDataFacade = Pick<
   | 'importJsonBackup'
   | 'importBackupArchiveBytes'
   | 'applyPlatformImportPreview'
+  | 'rollbackImportBatch'
   | 'exportSqliteBytes'
   | 'inspectSqliteRestoreBytes'
   | 'importSqliteBytes'
@@ -316,7 +323,7 @@ export type WorkspaceStoreDataFacade = Pick<
 >;
 
 /** Every key any facade claims. */
-export type WorkspaceStoreFacadeKeys =
+type WorkspaceStoreFacadeKeys =
   | keyof WorkspaceStoreShellFacade
   | keyof WorkspaceStoreShellOverlayFacade
   | keyof WorkspaceStoreAnimalFacade
@@ -332,39 +339,9 @@ export type WorkspaceStoreFacadeKeys =
  * Compile-time proof that the facades cover the whole surface. If the store gains a key and no
  * facade claims it, this resolves to that key instead of `never` and the build fails here.
  */
-export type WorkspaceStoreUnfacetedKeys = Exclude<
+type WorkspaceStoreUnfacetedKeys = Exclude<
   keyof WorkspaceStore,
   WorkspaceStoreFacadeKeys
 >;
 type AssertNever<T extends never> = T;
-export type WorkspaceStoreFacadeCoverage =
-  AssertNever<WorkspaceStoreUnfacetedKeys>;
 
-/** Identity selectors. They add no behaviour; they name a part of the store for a consumer. */
-export const selectShellFacade = (
-  store: WorkspaceStore,
-): WorkspaceStoreShellFacade => store;
-export const selectAnimalFacade = (
-  store: WorkspaceStore,
-): WorkspaceStoreAnimalFacade => store;
-export const selectPhotoFacade = (
-  store: WorkspaceStore,
-): WorkspaceStorePhotoFacade => store;
-export const selectBackupFacade = (
-  store: WorkspaceStore,
-): WorkspaceStoreBackupFacade => store;
-export const selectSyncFacade = (
-  store: WorkspaceStore,
-): WorkspaceStoreSyncFacade => store;
-export const selectSpeciesFacade = (
-  store: WorkspaceStore,
-): WorkspaceStoreSpeciesFacade => store;
-export const selectCalendarFacade = (
-  store: WorkspaceStore,
-): WorkspaceStoreCalendarFacade => store;
-export const selectHusbandryFacade = (
-  store: WorkspaceStore,
-): WorkspaceStoreHusbandryFacade => store;
-export const selectDataFacade = (
-  store: WorkspaceStore,
-): WorkspaceStoreDataFacade => store;

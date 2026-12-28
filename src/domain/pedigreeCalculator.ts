@@ -20,10 +20,17 @@
  *    pedigrees or parent candidate lists of another species.
  */
 
-import { Animal, BiologicalSex, getSpeciesParentLabels, isSameSpecies, SpeciesProfile } from './models';
+import {
+  Animal,
+  BiologicalSex,
+  formatAncestorLabel,
+  getSpeciesParentLabels,
+  isSameSpecies,
+  SpeciesProfile,
+} from './models';
 
 /** Breeding-risk band derived from a COI percentage. */
-type CoiRiskCode = 'OUTCROSS' | 'LOW' | 'MODERATE' | 'LINEBRED' | 'HIGH' | 'CYCLE';
+type CoiRiskCode = 'OUTCROSS' | 'LOW' | 'MODERATE' | 'LINEBRED' | 'HIGH' | 'CYCLE' | 'UNKNOWN';
 
 /** Band code, label and guidance for a COI percentage. */
 export interface CoiRiskDescriptor {
@@ -49,6 +56,8 @@ export interface CoiAnalysis {
   knownAncestorsIn3Gen: number;
   knownAncestorsIn4Gen: number;
   hasPedigreeCycle?: boolean;
+  /** True when shared ancestors beyond the breakdown depth may be missing from `sharedAncestors`. */
+  breakdownTruncated?: boolean;
 }
 
 /** One cell in a rendered pedigree grid. */
@@ -66,6 +75,13 @@ export interface PedigreeSlot {
  * Classifies a COI percentage into standard breeder risk tiers.
  */
 export function describeCoiRisk(percent: number): CoiRiskDescriptor {
+  if (!Number.isFinite(percent)) {
+    return {
+      code: 'UNKNOWN',
+      label: 'Unknown',
+      guidance: 'COI could not be calculated.',
+    };
+  }
   if (percent <= 0.0001) {
     return {
       code: 'OUTCROSS',
@@ -102,6 +118,14 @@ export function describeCoiRisk(percent: number): CoiRiskDescriptor {
 }
 
 /** Risk descriptor used when a pedigree cycle blocks calculation. */
+/** A circular pedigree has no honest COI number: zeroed figures, cycle flag set. */
+function cycleCoiResult(g3: number, g4: number): CoiAnalysis {
+  return {
+    coiFraction: 0, coiPercent: 0, risk: describeCycleCoiRisk(), sharedAncestors: [],
+    knownAncestorsIn3Gen: g3, knownAncestorsIn4Gen: g4, hasPedigreeCycle: true,
+  };
+}
+
 function describeCycleCoiRisk(): CoiRiskDescriptor {
   return {
     code: 'CYCLE',
@@ -179,7 +203,8 @@ export function wouldCreateCycle(
   const stack = [candidateAncestorId];
 
   while (stack.length > 0) {
-    const curr = stack.pop()!;
+    const curr = stack.pop();
+    if (curr === undefined) break;
     if (curr === childId) return true;
     if (visited.has(curr)) continue;
     visited.add(curr);
@@ -247,14 +272,20 @@ class CoancestryEngine {
   private readonly topoRank = new Map<string, number>();
   private readonly fMemo = new Map<string, number>();
   private readonly phiMemo = new Map<string, number>();
+  /** Set whenever a cycle guard fires; results computed under it are never cached. */
+  private cycleGuardFired = false;
 
   constructor(private readonly herdById: Map<string, Animal>) {}
 
   private rankOf(id: string, visiting: Set<string> = new Set()): number {
     const cached = this.topoRank.get(id);
     if (cached !== undefined) return cached;
-    if (visiting.has(id)) return 0; // cycle guard
+    if (visiting.has(id)) {
+      this.cycleGuardFired = true;
+      return 0; // cycle guard
+    }
 
+    const guardBefore = this.cycleGuardFired;
     visiting.add(id);
     const animal = this.herdById.get(id);
     let rank = 0;
@@ -264,7 +295,7 @@ class CoancestryEngine {
       rank = Math.max(sRank, dRank) + 1;
     }
     visiting.delete(id);
-    this.topoRank.set(id, rank);
+    if (this.cycleGuardFired === guardBefore) this.topoRank.set(id, rank);
     return rank;
   }
 
@@ -274,11 +305,12 @@ class CoancestryEngine {
     if (cached !== undefined) return cached;
 
     const animal = this.herdById.get(id);
+    const guardBefore = this.cycleGuardFired;
     const f =
       !animal || !animal.sireId || !animal.damId
         ? 0
         : this.kinship(animal.sireId, animal.damId, activeCalls);
-    this.fMemo.set(id, f);
+    if (this.cycleGuardFired === guardBefore) this.fMemo.set(id, f);
     return f;
   }
 
@@ -289,8 +321,12 @@ class CoancestryEngine {
     const key = a <= b ? `${a}|${b}` : `${b}|${a}`;
     const cached = this.phiMemo.get(key);
     if (cached !== undefined) return cached;
-    if (activeCalls.has(key)) return 0; // cycle guard
+    if (activeCalls.has(key)) {
+      this.cycleGuardFired = true;
+      return 0; // cycle guard
+    }
 
+    const guardBefore = this.cycleGuardFired;
     activeCalls.add(key);
     let result = 0;
 
@@ -310,7 +346,7 @@ class CoancestryEngine {
     }
 
     activeCalls.delete(key);
-    this.phiMemo.set(key, result);
+    if (this.cycleGuardFired === guardBefore) this.phiMemo.set(key, result);
     return result;
   }
 }
@@ -345,22 +381,37 @@ function countSubtree(rootId: string, herdById: Map<string, Animal>, depthRemain
   return 1 + countDirectAncestors(rootId, herdById, depthRemaining - 1);
 }
 
+interface SimplePathsResult {
+  paths: Map<string, string[][]>;
+  /** An ancestor at the depth limit still had recorded parents beyond it. */
+  truncated: boolean;
+}
+
 function collectSimplePaths(
   startId: string,
   herdById: Map<string, Animal>,
   maxDepth: number
-): Map<string, string[][]> {
+): SimplePathsResult {
   const result = new Map<string, string[][]>();
-  if (!herdById.has(startId)) return result;
+  let truncated = false;
+  if (!herdById.has(startId)) return { paths: result, truncated };
 
   const dfs = (currId: string, path: string[]) => {
     const list = result.get(currId) ?? [];
     list.push([...path]);
     result.set(currId, list);
 
-    if (path.length > maxDepth) return;
     const animal = herdById.get(currId);
     if (!animal) return;
+    if (path.length > maxDepth) {
+      if (
+        (animal.sireId && herdById.has(animal.sireId)) ||
+        (animal.damId && herdById.has(animal.damId))
+      ) {
+        truncated = true;
+      }
+      return;
+    }
 
     if (animal.sireId && herdById.has(animal.sireId) && !path.includes(animal.sireId)) {
       path.push(animal.sireId);
@@ -375,7 +426,7 @@ function collectSimplePaths(
   };
 
   dfs(startId, [startId]);
-  return result;
+  return { paths: result, truncated };
 }
 
 function computeCommonAncestorContributions(
@@ -383,11 +434,13 @@ function computeCommonAncestorContributions(
   damId: string,
   herdById: Map<string, Animal>,
   engine: CoancestryEngine,
-  sirePathsOverride?: Map<string, string[][]>,
-  damPathsOverride?: Map<string, string[][]>
-): AncestorContribution[] {
-  const sirePaths = sirePathsOverride ?? collectSimplePaths(sireId, herdById, 8);
-  const damPaths = damPathsOverride ?? collectSimplePaths(damId, herdById, 8);
+  sirePathsOverride?: SimplePathsResult,
+  damPathsOverride?: SimplePathsResult
+): { contributions: AncestorContribution[]; truncated: boolean } {
+  const sireCollected = sirePathsOverride ?? collectSimplePaths(sireId, herdById, 8);
+  const damCollected = damPathsOverride ?? collectSimplePaths(damId, herdById, 8);
+  const sirePaths = sireCollected.paths;
+  const damPaths = damCollected.paths;
 
   const contributions: AncestorContribution[] = [];
   for (const [ancestorId, sList] of sirePaths.entries()) {
@@ -422,7 +475,10 @@ function computeCommonAncestorContributions(
     }
   }
 
-  return contributions.sort((a, b) => b.coiContributionPercent - a.coiContributionPercent);
+  return {
+    contributions: contributions.sort((a, b) => b.coiContributionPercent - a.coiContributionPercent),
+    truncated: sireCollected.truncated || damCollected.truncated,
+  };
 }
 
 /** Species-scoped COI evaluator bound to one herd map. */
@@ -444,11 +500,11 @@ export function createSpeciesCoiEvaluator(
   herdById: Map<string, Animal>
 ): SpeciesCoiEvaluator {
   const engine = new CoancestryEngine(herdById);
-  const pathsCache = new Map<string, Map<string, string[][]>>();
+  const pathsCache = new Map<string, SimplePathsResult>();
   const subtree3Cache = new Map<string, number>();
   const subtree4Cache = new Map<string, number>();
 
-  const getPaths = (id: string): Map<string, string[][]> => {
+  const getPaths = (id: string): SimplePathsResult => {
     let cached = pathsCache.get(id);
     if (!cached) {
       cached = collectSimplePaths(id, herdById, 8);
@@ -510,9 +566,11 @@ export function createSpeciesCoiEvaluator(
       };
     }
 
+    const [g3, g4] = countKnown();
+    if (hasCycle) return cycleCoiResult(g3, g4);
     const fraction = Math.min(1, Math.max(0, engine.kinship(sireId, damId)));
     const percent = fraction * 100;
-    const sharedAncestors = computeCommonAncestorContributions(
+    const breakdown = computeCommonAncestorContributions(
       sireId,
       damId,
       herdById,
@@ -520,28 +578,57 @@ export function createSpeciesCoiEvaluator(
       getPaths(sireId),
       getPaths(damId)
     );
-    const [g3, g4] = countKnown();
 
     return {
       coiFraction: fraction,
       coiPercent: percent,
-      risk: hasCycle ? describeCycleCoiRisk() : describeCoiRisk(percent),
-      sharedAncestors,
+      risk: describeCoiRisk(percent),
+      sharedAncestors: breakdown.contributions,
       knownAncestorsIn3Gen: g3,
       knownAncestorsIn4Gen: g4,
       hasPedigreeCycle: hasCycle,
+      breakdownTruncated: breakdown.truncated,
     };
   };
 
+  // One analysis per unchanged animal object: a binder asks for the same
+  // animal's COI in its pedigree table, kinship section and index, and the
+  // herd list re-asks as windows scroll. Animals are immutable snapshots, so
+  // identity is a sound key and a changed record is a new object.
+  const animalCoiCache = new WeakMap<Animal, CoiAnalysis>();
   return {
     calculatePairingCoi: evalPairing,
     calculateAnimalCoi: (animal: Animal): CoiAnalysis => {
-      if (!animal.sireId || !animal.damId) {
-        return evalPairing('', '', animal);
-      }
-      return evalPairing(animal.sireId, animal.damId, animal);
+      const cached = animalCoiCache.get(animal);
+      if (cached) return cached;
+      const result =
+        !animal.sireId || !animal.damId
+          ? evalPairing('', '', animal)
+          : evalPairing(animal.sireId, animal.damId, animal);
+      animalCoiCache.set(animal, result);
+      return result;
     },
   };
+}
+
+const sharedEvaluatorByHerd = new WeakMap<Map<string, Animal>, SpeciesCoiEvaluator>();
+
+/**
+ * The shared evaluator for one herd map (batch 11): scrolling the herd list
+ * used to build a fresh evaluator — kinship, path and subtree caches thrown
+ * away — for every visible window. The herd map is rebuilt whenever any
+ * record changes, so identity is the invalidation: a new map, a new
+ * evaluator; the old one is garbage with its map.
+ */
+export function getSpeciesCoiEvaluator(
+  herdById: Map<string, Animal>
+): SpeciesCoiEvaluator {
+  let evaluator = sharedEvaluatorByHerd.get(herdById);
+  if (!evaluator) {
+    evaluator = createSpeciesCoiEvaluator(herdById);
+    sharedEvaluatorByHerd.set(herdById, evaluator);
+  }
+  return evaluator;
 }
 
 /**
@@ -580,20 +667,22 @@ export function calculatePairingCoi(
     };
   }
 
+  const [g3, g4] = countKnown();
+  if (hasCycle) return cycleCoiResult(g3, g4);
   const engine = new CoancestryEngine(herdById);
   const fraction = Math.min(1, Math.max(0, engine.kinship(sireId, damId)));
   const percent = fraction * 100;
-  const sharedAncestors = computeCommonAncestorContributions(sireId, damId, herdById, engine);
-  const [g3, g4] = countKnown();
+  const breakdown = computeCommonAncestorContributions(sireId, damId, herdById, engine);
 
   return {
     coiFraction: fraction,
     coiPercent: percent,
-    risk: hasCycle ? describeCycleCoiRisk() : describeCoiRisk(percent),
-    sharedAncestors,
+    risk: describeCoiRisk(percent),
+    sharedAncestors: breakdown.contributions,
     knownAncestorsIn3Gen: g3,
     knownAncestorsIn4Gen: g4,
     hasPedigreeCycle: hasCycle,
+    breakdownTruncated: breakdown.truncated,
   };
 }
 
@@ -651,16 +740,25 @@ export function buildPedigreeSlots(
   const cappedGen = Math.min(8, Math.max(1, maxGeneration));
   const rawGrid: (Animal | null)[][] = [];
   rawGrid[0] = [subject];
+  // Ancestor ids on each slot's own branch: a link that repeats one is a
+  // cycle, not linebreeding, and must stop instead of filling every slot.
+  const pathGrid: string[][][] = [[[subject.id]]];
 
   for (let gen = 1; gen <= cappedGen; gen++) {
     const prevRow = rawGrid[gen - 1];
     const currRow: (Animal | null)[] = [];
-    for (const parent of prevRow) {
-      const sire = parent?.sireId ? herdById.get(parent.sireId) ?? null : null;
-      const dam = parent?.damId ? herdById.get(parent.damId) ?? null : null;
-      currRow.push(sire, dam);
-    }
+    const currPaths: string[][] = [];
+    prevRow.forEach((parent, idx) => {
+      const path = pathGrid[gen - 1][idx];
+      for (const parentId of [parent?.sireId, parent?.damId]) {
+        const ancestor =
+          parentId && !path.includes(parentId) ? herdById.get(parentId) ?? null : null;
+        currRow.push(ancestor);
+        currPaths.push(ancestor ? [...path, ancestor.id] : path);
+      }
+    });
     rawGrid[gen] = currRow;
+    pathGrid[gen] = currPaths;
   }
 
   // Count ancestor occurrences across generations 1..cappedGen
@@ -694,6 +792,25 @@ export function buildPedigreeSlots(
   }
 
   return slots;
+}
+
+/**
+ * Counts filled ancestor slots in generations 1–3 (total 14) using `buildPedigreeSlots`
+ * so linebred repeats, cycles, and dangling IDs match the rendered pedigree chart identically.
+ */
+export function countThreeGenKnownSlots(
+  animal: Animal,
+  herdById: Map<string, Animal>,
+  speciesProfile?: SpeciesProfile
+): { known: number; total: 14 } {
+  const slots = buildPedigreeSlots(animal, herdById, 3, speciesProfile);
+  let known = 0;
+  for (const slot of slots) {
+    if (slot.generation >= 1 && slot.generation <= 3 && slot.animal !== null) {
+      known += 1;
+    }
+  }
+  return { known, total: 14 };
 }
 
 /** Branch summary used by the 3-generation viewport. */
@@ -803,15 +920,6 @@ export interface PedigreeSheetPlan {
   totalPages: number;
 }
 
-/** Formats an ancestor for a printed sheet label. */
-function formatPedigreeSheetAncestor(
-  animal: Animal | null | undefined,
-  roleFallback: string
-): string {
-  if (!animal) return `${roleFallback} (Unknown)`;
-  return animal.tattoo ? `${animal.name} (${animal.tattoo})` : animal.name;
-}
-
 /**
  * PRINT-SHEET-HEADER-1: the single source for how a pedigree splits across printed sheets.
  * 3-5 generations fit one sheet; 6-7 split into the sire and dam ancestry lines; 8 splits into
@@ -833,14 +941,14 @@ export function buildPedigreeSheetPlan(
       {
         rootGen: 1,
         rootSlotIdx: 0,
-        branchBanner: `Sheet 1 of 2 | ${sp.maleLabel}'s Ancestry Line (Gen 2-${depth}): ${formatPedigreeSheetAncestor(sire, sp.maleLabel)}`,
+        branchBanner: `Sheet 1 of 2 | ${sp.maleLabel}'s Ancestry Line (Gen 2-${depth}): ${formatAncestorLabel(sire, sp.maleLabel)}`,
         pageNumber: 1,
         totalPages: 2,
       },
       {
         rootGen: 1,
         rootSlotIdx: 1,
-        branchBanner: `Sheet 2 of 2 | ${sp.femaleLabel}'s Ancestry Line (Gen 2-${depth}): ${formatPedigreeSheetAncestor(dam, sp.femaleLabel)}`,
+        branchBanner: `Sheet 2 of 2 | ${sp.femaleLabel}'s Ancestry Line (Gen 2-${depth}): ${formatAncestorLabel(dam, sp.femaleLabel)}`,
         pageNumber: 2,
         totalPages: 2,
       },
@@ -859,7 +967,7 @@ export function buildPedigreeSheetPlan(
     return {
       rootGen: 2,
       rootSlotIdx: quad.idx,
-      branchBanner: `Sheet ${qIdx + 1} of 4 | ${quad.label}: ${formatPedigreeSheetAncestor(parentSlot, parentTag)} -> ${formatPedigreeSheetAncestor(gpSlot, 'Gen 2')} (Gen 3-8)`,
+      branchBanner: `Sheet ${qIdx + 1} of 4 | ${quad.label}: ${formatAncestorLabel(parentSlot, parentTag)} -> ${formatAncestorLabel(gpSlot, 'Gen 2')} (Gen 3-8)`,
       pageNumber: qIdx + 1,
       totalPages: 4,
     };

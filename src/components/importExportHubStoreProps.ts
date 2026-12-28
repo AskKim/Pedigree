@@ -29,9 +29,10 @@ import type { WorkspaceStore } from '../hooks/workspaceStore/storeFacades';
 import type { ImportExportHubScreen, ImportExportHubSection } from './ImportExportHubScreen';
 
 /** The store keys the hub itself may reach. */
-export type ImportExportHubStore = Pick<
+type ImportExportHubStore = Pick<
   WorkspaceStore,
   | 'applyPlatformImportPreview'
+  | 'rollbackImportBatch'
   | 'buildLocalDeltaJsonPayload'
   | 'deleteColdStoreBundle'
   | 'deleteRollingIdbBackupByKey'
@@ -53,6 +54,7 @@ export type ImportExportHubStore = Pick<
   | 'removeAllSampleData'
   | 'restoreColdStoreBundle'
   | 'saveAnimal'
+  | 'saveTask'
   | 'updateSettings'
 >;
 
@@ -68,7 +70,7 @@ interface ImportExportHubStorePropsSources {
   navigateToReports: () => void;
 }
 
-export type ImportExportHubStoreProps = ComponentProps<typeof ImportExportHubScreen>;
+type ImportExportHubStoreProps = ComponentProps<typeof ImportExportHubScreen>;
 
 /** Builds the hub's props from the store door plus the shell callbacks. */
 export function buildImportExportHubStoreProps(
@@ -99,6 +101,7 @@ export function buildImportExportHubStoreProps(
       void store.updateSettings(patch, options);
     },
     onApplyPlatformImport: store.applyPlatformImportPreview,
+    onRollbackImportBatch: store.rollbackImportBatch,
     onImportJson: store.importJsonBackup,
     onImportBackupArchive: store.importBackupArchiveBytes,
     onImportDeltaOperations: store.importDeltaOperations,
@@ -118,5 +121,7 @@ export function buildImportExportHubStoreProps(
     writeCalendarBreeding: store.logBreedingWithCascade,
     deleteCalendarTask: store.deleteTask,
     deleteCalendarTasks: store.deleteTasks,
+    saveTask: store.saveTask,
+    deleteTasks: store.deleteTasks,
   };
 }

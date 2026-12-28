@@ -37,12 +37,19 @@ import { buildSpeciesHerdMap, createSpeciesCoiEvaluator } from '../pedigreeCalcu
 import { buildAnimalProfileDeepLink, renderQrSvg } from '../qrCode';
 import { escapeSafeHtml as escapeHtml } from '../inputSanitization';
 import { defaultHtmlMetaTags, renderHtmlDocument } from '@engine/render/htmlDocument';
+import type { ThermalLabelPresetId } from './thermalLabelPresets';
 
 export interface ThermalCageCardOptions {
   /** Embed a scannable QR code jumping straight to the animal's local PWA profile. */
   includeQrCode?: boolean;
   /** Origin + pathname of the PWA (e.g. `https://example.github.io/Pedigree/`). */
   appBaseUrl?: string;
+  /** Optional ready-made preset identifier. */
+  labelPreset?: ThermalLabelPresetId;
+  /** Larger name/ID type with reduced secondary lines for fast barn reading. */
+  largePrint?: boolean;
+  /** Include a compact carrier disclosure line when carrier data exists. */
+  showCarrierTag?: boolean;
 }
 
 /**
@@ -61,6 +68,15 @@ export function generateThermalCageCardHtml(
   const sire = animal.sireId ? herdById.get(animal.sireId) : undefined;
   const dam = animal.damId ? herdById.get(animal.damId) : undefined;
   const geno = animal.genotypeRaw || formatGenotypeArray(animal.genotype);
+  const isLargePrint = options?.largePrint === true;
+  const shouldShowCarrierTag = options?.showCarrierTag === true && !isLargePrint;
+  const carrierDisclosure = shouldShowCarrierTag
+    ? formatCompactCarrierDisclosure(animal, {
+        herdById,
+        includeCleared: true,
+        includeLineage: true,
+      })
+    : '';
   const shouldIncludeQr = options?.includeQrCode !== false && Boolean(options?.appBaseUrl);
   const profileUrl = shouldIncludeQr
     ? buildAnimalProfileDeepLink(options?.appBaseUrl, animal)
@@ -73,6 +89,20 @@ export function generateThermalCageCardHtml(
         className: 'qr-svg',
       })
     : '';
+
+  const largePrintStyles = isLargePrint
+    ? `
+  .card-large .tattoo { font-size: 26px; overflow-wrap: anywhere; }
+  .card-large .cage { font-size: 14px; overflow-wrap: anywhere; }
+  .card-large .name { font-size: 20px; line-height: 1.1; overflow-wrap: anywhere; }
+  .card-large .row { font-size: 12.5px; }
+  .card-large .mono { font-size: 11.5px; font-weight: bold; }`
+    : '';
+  const carrierTagStyles = carrierDisclosure
+    ? `
+  .carrier-tag { font-size: 9.5px; font-weight: bold; margin-top: 3px; padding: 2px 4px; border: 1px solid #000; display: inline-block; max-width: 100%; overflow-wrap: anywhere; }`
+    : '';
+  const cardClass = isLargePrint ? 'card card-large' : 'card';
 
   return renderHtmlDocument({
     title: `Cage Card - ${escapeHtml(animal.tattoo || animal.name)}`,
@@ -91,7 +121,7 @@ export function generateThermalCageCardHtml(
   .mono { font-family: "Courier New", monospace; font-size: 10px; margin-top: 4px; border-top: 1px solid #cccccc; padding-top: 3px; }
   .qr-box { flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; border: 1px solid #cccccc; padding: 2px; background: #ffffff; }
   .qr-svg { display: block; width: 72px; height: 72px; }
-  .qr-cap { font-family: "Courier New", monospace; font-size: 7px; font-weight: bold; letter-spacing: 0.04em; text-transform: uppercase; color: #111111; }
+  .qr-cap { font-family: "Courier New", monospace; font-size: 7px; font-weight: bold; letter-spacing: 0.04em; text-transform: uppercase; color: #111111; }${largePrintStyles}${carrierTagStyles}
   @media print {
     :root, html, body, .card, .qr-box {
       color-scheme: light only !important;
@@ -106,7 +136,7 @@ export function generateThermalCageCardHtml(
   }
 `,
     body: `
-  <div class="card">
+  <div class="${cardClass}">
     <div class="top">
       <span class="tattoo">${escapeHtml(animal.tattoo || 'NO-ID')}</span>
       <span class="cage">${escapeHtml(animal.cageLocation || settings.workspaceName)}</span>
@@ -117,13 +147,22 @@ export function generateThermalCageCardHtml(
         <div class="row">
           <span>${escapeHtml(formatBreedVariety(animal.breed, animal.variety))}</span>
           <span><strong>${escapeHtml(formatSexForSpecies(animal.sex, sp))}</strong> &middot; DOB: ${escapeHtml(animal.birthDateIso || 'N/A')}</span>
-        </div>
+        </div>${
+          isLargePrint
+            ? ''
+            : `
         <div class="row">
           <span>Sire: ${escapeHtml(sire ? `${sire.name} (${sire.tattoo})` : 'Unknown')}</span>
         </div>
         <div class="row">
           <span>Dam: ${escapeHtml(dam ? `${dam.name} (${dam.tattoo})` : 'Unknown')}</span>
-        </div>
+        </div>`
+        }${
+          carrierDisclosure
+            ? `
+        <div class="carrier-tag">Carrier: ${escapeHtml(carrierDisclosure)}</div>`
+            : ''
+        }
       </div>
       ${
         qrSvg
@@ -137,7 +176,7 @@ export function generateThermalCageCardHtml(
     <div class="mono">
       Wt: ${escapeHtml(formatWeight(animal.weightGrams, resolveSpeciesWeightUnit(sp, settings)))}
       ${animal.registrationNumber ? ` | Reg: ${escapeHtml(animal.registrationNumber)}` : ''}
-      ${geno ? ` | ${escapeHtml(geno)} (genetics in dev)` : ''}
+      ${!isLargePrint && geno ? ` | ${escapeHtml(geno)} (genetics in dev)` : ''}
     </div>
   </div>
 `,

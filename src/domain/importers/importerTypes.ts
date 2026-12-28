@@ -23,7 +23,14 @@ import {
   ShowEvent,
   SpeciesProfile,
 } from '../models';
-import type { AnimalImportConflict } from './conflictResolver';
+import type {
+  AnimalImportConflict,
+  AnimalImportLikelyMatch,
+  SampleParentImportChoice,
+  SampleParentImportImpact,
+} from './conflictResolver';
+
+export type { SampleParentImportChoice, SampleParentImportImpact };
 import type { CsvDateWindow } from './csvDateWindow';
 import type {
   GenericPlatformImporter,
@@ -206,6 +213,11 @@ export interface ImporterRunOptions {
    * date, is left out before it can enter the review or the write. Absent means no date limit.
    */
   csvDateWindow?: CsvDateWindow | null;
+  /**
+   * True only when the Paper & PDF Pedigree Scanner is visible in this build. A skipped PDF then
+   * points at the scanner in section 2B; when false or absent it gives a CSV way out instead.
+   */
+  ocrScannerEnabled?: boolean;
 }
 
 /**
@@ -226,6 +238,10 @@ export interface PlatformImportApplySummary {
   readonly recordCount: number;
   /** Sentence naming app starter records the write removed, not the keeper's records. */
   readonly sampleRemovedNote?: string;
+  /** Batch ID assigned to newly added animals for Undo This Import (WO-04). */
+  readonly batchId?: string;
+  /** IDs of animals newly added by this import (excludes matched preexisting records). */
+  readonly addedAnimalIds?: string[];
 }
 
 export interface PlatformImportPreview {
@@ -241,11 +257,17 @@ export interface PlatformImportPreview {
   deferredMediaSampleNames: string[];
   deferredManifestRowCount: number;
   animalsWithMultipleImagesCount: number;
+  /** Repeat rows the reader folded into an animal already read from the same file. */
+  duplicateRowsDropped?: number;
   warnings: string[];
   speciesDetected: string[];
   newSpeciesProfiles: SpeciesProfile[];
   animals: Animal[];
   matchedExistingAnimalsCount: number;
+  /** When true, newly created animals from this import are flagged waiting on a paper pedigree (WO-44). */
+  markNewAnimalsPedigreePending?: boolean;
+  /** Same-name rows the review offers as Skip or Import as a new animal. */
+  likelyMatches?: AnimalImportLikelyMatch[];
   conflicts: AnimalImportConflict[];
   parentLinksResolved: number;
   placeholderAncestorsCreated: number;
@@ -269,6 +291,13 @@ export interface PlatformImportPreview {
    * that did not match any animal row in the spreadsheet or preexisting workspace herd.
    */
   unresolvedParentLinks?: UnresolvedParentLink[];
+  /**
+   * Imported animals a sample parent (or a match with a sample animal itself) would make sample
+   * data, flagged for the keeper's choice in the review. Absent when none.
+   */
+  sampleParentImpact?: SampleParentImportImpact | null;
+  /** The keeper's choice for `sampleParentImpact`, set at commit; absent means `keep-mine`. */
+  sampleParentChoice?: SampleParentImportChoice;
   /**
    * Privacy-safe manifest of filenames, row counts, and column headers (zero breeder PII)
    * so users can inspect or share exact export structure for QA tuning.

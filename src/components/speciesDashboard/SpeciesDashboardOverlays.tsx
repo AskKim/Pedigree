@@ -15,47 +15,37 @@ import { FacilityPenBoard } from '../FacilityPenBoard';
 import { PrintPreviewModal } from '../PrintPreviewModal';
 import { SpeciesEditorModal } from '../SpeciesEditorModal';
 import { SpeciesMigrationModal } from '../SpeciesMigrationModal';
-import type { Dispatch, RefObject, SetStateAction } from 'react';
-import type { Animal, ShowEvent } from '../../domain/models';
+import { useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import type { Animal } from '../../domain/models';
 import { countSpeciesRecordBreakdown } from '../../domain/models';
 import { formatSpeciesRecordBreakdown } from '../../domain/speciesRecordBreakdown';
 
-import type { BatchPrintOptions } from '../../domain/batchPrint';
-import type { BinderOptions } from '../../domain/syncAndExports';
-import type { RemarkCardLayoutMode, ShowEntryDivision } from '../../domain/showDocuments';
+import { computeBatchPrintPageCount, type BatchPrintOptions } from '../../domain/batchPrint';
+import { generateThermalCageCardHtml, type BinderOptions } from '../../domain/syncAndExports';
+import {
+  loadThermalLabelPreset,
+  resolveThermalPresetOptions,
+  saveThermalLabelPreset,
+  type ThermalLabelPresetId,
+} from '../../domain/syncAndExports/thermalLabelPresets';
+import { ThermalLabelPresetChips } from '../herd/ThermalLabelPresetChips';
 import type { WorkspaceSnapshot } from '../../domain/models';
 import type { SpeciesMigrationOptions } from '../../domain/speciesMigration';
 import type { ImportExportHubSection } from '../ImportExportHubScreen';
 import type { CalendarImportSettings } from '../../domain/calendarImportSettings';
-import type { SpeciesDashboardScreenProps } from '../SpeciesDashboardScreen';
+import type { SpeciesDashboardStoreProps } from '../speciesDashboardStoreProps';
 import type { buildFacilityBoardModel } from '../../domain/facilityBoard';
 import type { todayDateIso } from '../../domain/models';
 
-/** What the show-entry/remark-cards preview dialog holds while it is open. */
-export type ShowDocumentPreviewState = {
-  show: ShowEvent;
-  kind: 'entry_form' | 'remark_cards';
-  division: ShowEntryDivision;
-  exhibitorName: string;
-  exhibitorAddress: string;
-  exhibitorPhone: string;
-  exhibitorEmail: string;
-  exhibitorArbaNumber: string;
-  secretaryEmail: string;
-  entryFeePerAnimal: string;
-  remarkLayout: RemarkCardLayoutMode;
-  includeFurWool: boolean;
-};
-
 /** The cage-card preview held while its print dialog is open. */
-export type CageCardPrintState = {
+type CageCardPrintState = {
   animals: Animal[];
   titleContext: string;
   withQr: boolean;
 };
 
 /** The generated cage card document (single card or batch). */
-export type CageCardPreviewDocument = {
+type CageCardPreviewDocument = {
   mode: 'single' | 'batch';
   withQr: boolean;
   title: string;
@@ -63,44 +53,35 @@ export type CageCardPreviewDocument = {
   html: string;
 };
 
-/** The generated show document (entry form or remark cards). */
-export type RenderedShowDocument = {
-  title: string;
-  filename: string;
-  html: string;
-  mailtoUrl?: string;
-  plainTextSummary: string;
-};
-
 type DialogRef = RefObject<HTMLDivElement | null>;
 type SubmitLock = ReturnType<
-  typeof import('../../utils/useAsyncSubmitLock').useAsyncSubmitLock
+  typeof import('@utils/useAsyncSubmitLock').useAsyncSubmitLock
 >;
 
 /** Every value the extracted settings section and overlays read from the screen. */
 type ELegLightboxState = { imageUrl: string; title: string; subtitle?: string } | null;
 
 export interface SpeciesDashboardOverlayDeps {
-  activeData: SpeciesDashboardScreenProps['activeData'];
-  animals: SpeciesDashboardScreenProps['activeData']['animals'];
+  activeData: SpeciesDashboardStoreProps['activeData'];
+  animals: SpeciesDashboardStoreProps['activeData']['animals'];
   assignableAnimals: Animal[];
   baseId: string;
-  cages: SpeciesDashboardScreenProps['activeData']['cages'];
+  cages: SpeciesDashboardStoreProps['activeData']['cages'];
   facilityBoardModel: ReturnType<typeof buildFacilityBoardModel>;
-  feedBatches: SpeciesDashboardScreenProps['activeData']['feedBatches'];
+  feedBatches: SpeciesDashboardStoreProps['activeData']['feedBatches'];
   handlePrintCageCardsForAnimals: (
     targetAnimals: Animal[],
     titleContext: string,
     options?: { qr?: boolean },
   ) => void;
-  herdById: SpeciesDashboardScreenProps['activeData']['herdById'];
-  highlightedCageId: SpeciesDashboardScreenProps['store']['highlightedCageId'];
-  onNavigate: SpeciesDashboardScreenProps['onNavigate'];
-  onOpenAnimal: SpeciesDashboardScreenProps['onOpenAnimal'];
+  herdById: SpeciesDashboardStoreProps['activeData']['herdById'];
+  highlightedCageId: SpeciesDashboardStoreProps['store']['highlightedCageId'];
+  onNavigate: SpeciesDashboardStoreProps['onNavigate'];
+  onOpenAnimal: SpeciesDashboardStoreProps['onOpenAnimal'];
   setShowFullFacilityBoard: Dispatch<SetStateAction<boolean>>;
-  settings: SpeciesDashboardScreenProps['snapshot']['settings'];
-  speciesProfile: SpeciesDashboardScreenProps['activeData']['speciesProfile'];
-  store: SpeciesDashboardScreenProps['store'];
+  settings: SpeciesDashboardStoreProps['snapshot']['settings'];
+  speciesProfile: SpeciesDashboardStoreProps['activeData']['speciesProfile'];
+  store: SpeciesDashboardStoreProps['store'];
   today: ReturnType<typeof todayDateIso>;
   binderFileName: string;
   binderOptions: BinderOptions;
@@ -151,6 +132,13 @@ import {
 } from '../../domain/calendarImportSettings';
 import { isAppRouteEnabled } from '@app/ModuleHider';
 import { SaveFailureNotice } from '../SaveFailureNotice';
+
+const SHARED_CLASS_1 = 'min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap';
+const SHARED_CLASS_2 = 'min-h-[44px] px-3 py-1.5 rounded-xl border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap';
+const SHARED_CLASS_3 = 'text-[var(--workspace-muted)] disabled:opacity-55 disabled:pointer-events-none';
+const SHARED_CLASS_4 = 'w-3.5 h-3.5 text-[var(--workspace-sage)]';
+const SHARED_CLASS_5 = 'flex flex-wrap items-center gap-2';
+const SHARED_CLASS_6 = 'text-[11px] text-[var(--workspace-muted)]';
 
 export function SpeciesDashboardSettingsSection({
   deps,
@@ -229,7 +217,7 @@ export function SpeciesDashboardSettingsSection({
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className={SHARED_CLASS_5}>
             <h2 className="font-display text-lg font-semibold">
               {speciesProfile.name} Hub Settings
             </h2>
@@ -248,22 +236,22 @@ export function SpeciesDashboardSettingsSection({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={SHARED_CLASS_5}>
           <button
             type="button"
             onClick={onOpenSettings}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap"
+            className={SHARED_CLASS_2}
           >
             <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-            App Settings
+            Settings
           </button>
           {onOpenImportExportHub && (
             <button
               type="button"
               onClick={() => onOpenImportExportHub('all')}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap"
+              className={SHARED_CLASS_2}
             >
-              <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--workspace-sage)]" aria-hidden="true" />
+              <ArrowLeftRight className={SHARED_CLASS_4} aria-hidden="true" />
               Import/Export
             </button>
           )}
@@ -275,7 +263,7 @@ export function SpeciesDashboardSettingsSection({
           type="button"
           aria-pressed={isPinned}
           onClick={() => void store.togglePinSpeciesLanding(speciesProfile.name)}
-          className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+          className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
             isPinned
               ? 'bg-[var(--workspace-accent-fill)] text-[var(--workspace-accent-on-fill)] border-transparent'
               : 'border-[var(--workspace-border)] text-[var(--workspace-ink)] hover:bg-[var(--workspace-subtle)]'
@@ -290,7 +278,7 @@ export function SpeciesDashboardSettingsSection({
         <button
           type="button"
           onClick={() => setShowSpeciesConfigModal(true)}
-          className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap text-left"
+          className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap text-left"
         >
           <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
           Edit {speciesProfile.name} Schedule, Weight Unit &amp; Milestones
@@ -303,18 +291,18 @@ export function SpeciesDashboardSettingsSection({
           title={
             hasTestingData
               ? 'Removes only sample records. Your own records stay.'
-              : `Unavailable: ${speciesProfile.name} has no sample records to delete.`
+              : `Unavailable: ${speciesProfile.name} has no sample records to remove.`
           }
-          className={`min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+          className={`min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
             hasTestingData
               ? 'text-[var(--workspace-danger)] hover:bg-[var(--workspace-subtle)]'
-              : 'text-[var(--workspace-muted)] disabled:opacity-55 disabled:pointer-events-none'
+              : SHARED_CLASS_3
           }`}
         >
           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
           {hasTestingData
-            ? `Delete Sample Data (${testingBreakdownLabel})`
-            : 'Delete Sample Data (unavailable: no sample records)'}
+            ? `Remove sample data (${testingBreakdownLabel})`
+            : 'Remove sample data (unavailable: no sample records)'}
         </button>
 
         {!hasTestingData && !hubIsEmpty && (
@@ -323,7 +311,7 @@ export function SpeciesDashboardSettingsSection({
           <button
             type="button"
             onClick={() => store.seedSpeciesSampleData(speciesProfile.name)}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap"
+            className={SHARED_CLASS_1}
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             Add sample data
@@ -334,7 +322,7 @@ export function SpeciesDashboardSettingsSection({
           <button
             type="button"
             onClick={openBinder}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold hover:opacity-95 inline-flex items-center gap-1.5 whitespace-nowrap"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold hover:opacity-95 inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
             Printable {speciesProfile.name} Binder
@@ -350,9 +338,9 @@ export function SpeciesDashboardSettingsSection({
                 ? 'Downloads timestamped .ZIP with species JSON, records CSV, organized photos, and a Printable Binder (.HTM)'
                 : 'Downloads timestamped .ZIP with species JSON, records CSV, and organized photos'
             }
-            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap"
+            className={SHARED_CLASS_1}
           >
-            <Download className="w-3.5 h-3.5 text-[var(--workspace-sage)]" aria-hidden="true" />
+            <Download className={SHARED_CLASS_4} aria-hidden="true" />
             Backup {speciesProfile.name} (
             {isAppRouteEnabled('binder-export') ? '.ZIP + Binder' : '.ZIP'})
           </button>
@@ -362,9 +350,9 @@ export function SpeciesDashboardSettingsSection({
           <button
             type="button"
             onClick={() => setShowBulkMigrateModal(true)}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap"
+            className={SHARED_CLASS_1}
           >
-            <ArrowRightLeft className="w-3.5 h-3.5 text-[var(--workspace-sage)]" aria-hidden="true" />
+            <ArrowRightLeft className={SHARED_CLASS_4} aria-hidden="true" />
             Migrate All {speciesProfile.name} Stock
           </button>
         )}
@@ -378,10 +366,10 @@ export function SpeciesDashboardSettingsSection({
               ? 'Removes your own and imported records. Sample records stay.'
               : `Unavailable: ${speciesProfile.name} has no records of your own to clear yet.`
           }
-          className={`min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+          className={`min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
             hasNonTestingData
               ? 'text-[var(--workspace-terracotta)] hover:bg-[var(--workspace-subtle)]'
-              : 'text-[var(--workspace-muted)] disabled:opacity-55 disabled:pointer-events-none'
+              : SHARED_CLASS_3
           }`}
         >
           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -394,7 +382,7 @@ export function SpeciesDashboardSettingsSection({
           <button
             type="button"
             onClick={() => setHubDeleteConfirm('all')}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-semibold text-[var(--workspace-danger)] hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-semibold text-[var(--workspace-danger)] hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             Delete All {speciesProfile.name} Records ({totalRecordCount})
@@ -404,7 +392,7 @@ export function SpeciesDashboardSettingsSection({
             type="button"
             disabled={!canRemoveEmptySpecies}
             onClick={() => setHubDeleteConfirm('remove-species')}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-semibold text-[var(--workspace-danger)] hover:bg-[var(--workspace-subtle)] disabled:opacity-45 disabled:pointer-events-none inline-flex items-center gap-1.5 whitespace-nowrap"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--workspace-border)] text-xs font-semibold text-[var(--workspace-danger)] hover:bg-[var(--workspace-subtle)] disabled:opacity-45 disabled:pointer-events-none inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             Remove Empty {speciesProfile.name} Species
@@ -424,7 +412,7 @@ export function SpeciesDashboardSettingsSection({
         <div className="p-4 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-danger)]/60 space-y-3 text-xs">
           <div className="font-semibold text-[var(--workspace-ink)]">
             {hubDeleteConfirm === 'testing'
-              ? `Delete ${testingBreakdownLabel} of sample data in ${speciesProfile.name}?`
+              ? `Remove ${testingBreakdownLabel} of sample data in ${speciesProfile.name}?`
               : hubDeleteConfirm === 'non-testing'
               ? `Recommend Backing Up Before Clearing Non-Testing Data (${nonTestingBreakdownLabel})`
               : hubDeleteConfirm === 'remove-species'
@@ -435,12 +423,12 @@ export function SpeciesDashboardSettingsSection({
             {hubDeleteConfirm === 'testing'
               ? `Removes ${testingBreakdownLabel} of sample data only. Real and imported ${speciesProfile.name} animals, breedings, and photos stay intact. This cannot be undone.`
               : hubDeleteConfirm === 'non-testing'
-              ? `This removes ${nonTestingBreakdownLabel}. Removes your real/imported ${speciesProfile.name} animals, breedings, tasks, and photos while keeping starter sample data intact. Download a timestamped safety backup first so prior daily backups are never overwritten — after that, this cannot be undone.`
+              ? `This removes ${nonTestingBreakdownLabel}. Removes your real/imported ${speciesProfile.name} animals, breedings, tasks, and photos while keeping starter sample data intact. Download a timestamped full backup first so prior daily backups are never overwritten — after that, this cannot be undone.`
               : hubDeleteConfirm === 'remove-species'
               ? `${speciesProfile.name} has 0 records left. Removing it deletes this empty species hub and its schedule settings from your species list. This cannot be undone.`
-              : `Download a timestamped safety backup first so prior backups are not overwritten if something needs recovery later. After that, this cannot be undone. Other species stay untouched.`}
+              : `Download a timestamped full backup first so prior backups are not overwritten if something needs recovery later. After that, this cannot be undone. Other species stay untouched.`}
           </p>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className={SHARED_CLASS_5}>
             {(hubDeleteConfirm === 'all' || hubDeleteConfirm === 'non-testing') && (
               <button
                 type="button"
@@ -452,10 +440,10 @@ export function SpeciesDashboardSettingsSection({
                       : 'pre-remove-species'
                   )
                 }
-                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] px-3.5 py-1.5 rounded-lg bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                Download Timestamped {speciesProfile.name} Safety Backup
+                Backup {speciesProfile.name} (.ZIP)
               </button>
             )}
             <button
@@ -472,7 +460,7 @@ export function SpeciesDashboardSettingsSection({
                 }
                 setHubDeleteConfirm(null);
               }}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[var(--workspace-danger)] text-[var(--workspace-on-danger)] text-xs font-semibold whitespace-nowrap"
+              className="min-h-[44px] px-3.5 py-1.5 rounded-lg bg-[var(--workspace-danger)] text-[var(--workspace-on-danger)] text-xs font-semibold whitespace-nowrap"
             >
               {hubDeleteConfirm === 'testing'
                 ? `Confirm Delete ${speciesProfile.name} Sample Data`
@@ -484,8 +472,9 @@ export function SpeciesDashboardSettingsSection({
             </button>
             <button
               type="button"
+              autoFocus
               onClick={() => setHubDeleteConfirm(null)}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[var(--workspace-border)] text-xs"
+              className="min-h-[44px] px-3 py-1.5 rounded-lg border border-[var(--workspace-border)] text-xs"
             >
               Cancel
             </button>
@@ -547,7 +536,7 @@ export function SpeciesDashboardSettingsSection({
           binderArchivedCount={activeData.archivedAnimals.length}
           moduleBadgeId="binder"
           headerNotice={
-            <p className="text-[11px] text-[var(--workspace-muted)]">
+            <p className={SHARED_CLASS_6}>
               White-paper ink-safe layout &middot; Unset species preferences automatically inherit global App Settings ({settings.workspaceName || 'Pedigree'}).
             </p>
           }
@@ -611,6 +600,31 @@ export function SpeciesDashboardOverlays({ deps }: { deps: SpeciesDashboardOverl
     today,
     totalRecordCount,
   } = deps;
+  const [thermalLabelPreset, setThermalLabelPreset] = useState<ThermalLabelPresetId | null>(() =>
+    loadThermalLabelPreset()
+  );
+  const singleCardAppBaseUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
+  const qrCodesEnabled = isAppRouteEnabled('qr-codes');
+  const singleCardQrAllowed = qrCodesEnabled && Boolean(singleCardAppBaseUrl);
+  const handleSelectThermalPreset = (presetId: ThermalLabelPresetId) => {
+    setThermalLabelPreset(presetId);
+    saveThermalLabelPreset(presetId);
+    if (presetId === 'qr-barn-card' && singleCardQrAllowed) {
+      setIncludeSingleCardQr(true);
+    } else if (presetId !== 'qr-barn-card') {
+      setIncludeSingleCardQr(false);
+    }
+  };
+  const handleToggleSingleCardQr = (next: boolean) => {
+    setIncludeSingleCardQr(next);
+    if (thermalLabelPreset) {
+      const presetOpts = resolveThermalPresetOptions(thermalLabelPreset, singleCardQrAllowed);
+      if (Boolean(presetOpts.includeQrCode) !== next) {
+        setThermalLabelPreset(null);
+      }
+    }
+  };
   return (
     <>
       {/* Full-Screen Hutch-Row & Facility Pen Board Modal */}
@@ -647,15 +661,44 @@ export function SpeciesDashboardOverlays({ deps }: { deps: SpeciesDashboardOverl
         <PrintPreviewModal
           title={cageCardPreviewDoc.title}
           filename={cageCardPreviewDoc.filename}
-          htmlContent={cageCardPreviewDoc.html}
+          htmlContent={
+            cageCardPreviewDoc.mode === 'single' &&
+            thermalLabelPreset &&
+            cageCardPrintState?.animals[0]
+              ? (() => {
+                  const presetOpts = resolveThermalPresetOptions(
+                    thermalLabelPreset,
+                    singleCardQrAllowed
+                  );
+                  return generateThermalCageCardHtml(
+                    cageCardPrintState.animals[0],
+                    animals,
+                    snapshot.speciesProfiles,
+                    settings,
+                    {
+                      ...presetOpts,
+                      includeQrCode:
+                        singleCardQrAllowed && Boolean(presetOpts.includeQrCode),
+                      appBaseUrl: singleCardAppBaseUrl,
+                    }
+                  );
+                })()
+              : cageCardPreviewDoc.html
+          }
           includeCageCardQr={
-            cageCardPreviewDoc.mode === 'single' && cageCardPreviewDoc.withQr
-              ? includeSingleCardQr
+            cageCardPreviewDoc.mode === 'single' && qrCodesEnabled
+              ? thermalLabelPreset
+                ? singleCardQrAllowed &&
+                  Boolean(
+                    resolveThermalPresetOptions(thermalLabelPreset, singleCardQrAllowed)
+                      .includeQrCode
+                  )
+                : includeSingleCardQr
               : undefined
           }
           onToggleIncludeCageCardQr={
-            cageCardPreviewDoc.mode === 'single' && cageCardPreviewDoc.withQr
-              ? setIncludeSingleCardQr
+            cageCardPreviewDoc.mode === 'single' && qrCodesEnabled
+              ? handleToggleSingleCardQr
               : undefined
           }
           batchPrintOptions={
@@ -667,9 +710,27 @@ export function SpeciesDashboardOverlays({ deps }: { deps: SpeciesDashboardOverl
           batchAnimalCount={
             cageCardPreviewDoc.mode === 'batch' ? cageCardPrintState?.animals.length : undefined
           }
+          batchPageCount={
+            cageCardPreviewDoc.mode === 'batch'
+              ? computeBatchPrintPageCount(
+                  cageCardPrintState?.animals.length ?? 0,
+                  cageBatchPrintOptions
+                )
+              : undefined
+          }
+          extraToolbarContent={
+            cageCardPreviewDoc.mode === 'single' ? (
+              <ThermalLabelPresetChips
+                selectedPreset={thermalLabelPreset}
+                qrAllowed={singleCardQrAllowed}
+                showQrPreset={qrCodesEnabled}
+                onSelectPreset={handleSelectThermalPreset}
+              />
+            ) : undefined
+          }
           headerNotice={
             cageCardPreviewDoc.withQr ? (
-              <p className="text-[11px] text-[var(--workspace-muted)]">
+              <p className={SHARED_CLASS_6}>
                 Scanning any printed QR code with a phone camera opens that animal&apos;s local
                 profile directly in this PWA.
               </p>

@@ -7,7 +7,7 @@
  *
  * Animal create/update/archive/delete, extracted from `useWorkspaceStore` as a sub-hook.
  *
- * These four actions share one shape: serialise through `enqueueStoreMutation`, read the committed
+ * These four actions share one shape: serialize through `enqueueStoreMutation`, read the committed
  * snapshot, build revisioned rows, write rows and outbox operations together, reload, then toast.
  * Keeping them together is what makes the invariants visible — every animal row that changes gets a
  * `_rev` bump and a matching outbox operation, and a destructive delete writes a safety snapshot
@@ -19,7 +19,12 @@
  */
 import { useCallback } from 'react';
 import type { AnimalSaveDraft } from '../../domain/animalConflicts';
-import { ConcurrentEditConflictError, mergeConcurrentAnimalEdit } from '../../domain/animalConflicts';
+import {
+  ConcurrentEditConflictError,
+  getAnimalOverwriteChangedFields,
+  STALE_ANIMAL_SAVE_MESSAGE,
+  mergeConcurrentAnimalEdit,
+} from '../../domain/animalConflicts';
 import type { OptimizedImagePayload } from '../../domain/imageOptimizationSpec';
 import type {
   Animal,
@@ -36,11 +41,14 @@ import {
   normalizeRufusLevel,
   reconcileCarrierTraitLists,
   selectOpenTasks,
+  YMD_DATE,
 } from '../../domain/models';
-import { diffEntityFieldsToOperations, type SyncOperation } from '../../domain/syncOutbox';
+import { createOutboxOperation, diffEntityFieldsToOperations, type SyncOperation } from '../../domain/syncOutbox';
 import { logDiagnosticEvent } from '../../storage/crashLogger';
+import { localSaveNotice } from '../../app/localSaveNotice';
 import { runMutation } from './slicePorts';
 import { syncStaleAndReload } from './useSnapshotReload';
+import { loadPendingKeeperAction } from './pendingKeeperActionLazy';
 
 /** The adapter methods animal mutations use. */
 export interface AnimalsCrudAdapter {
@@ -49,6 +57,10 @@ export interface AnimalsCrudAdapter {
   saveAnimalsBatch(animals: Animal[]): Promise<void>;
   saveBreeding(breeding: BreedingRecord): Promise<void>;
   deleteAnimalsBatch(ids: string[]): Promise<void>;
+  /** One write: stubs replace the rows and their photos/care/wool/reservations go with them. */
+  replaceAnimalsWithStubsBatch(stubs: Animal[]): Promise<void>;
+  deleteAnimalPhoto?(id: string): Promise<void>;
+  deleteAnimalPhotosBatch?(ids: string[]): Promise<void>;
   syncFromPersistedStorageIfStale?: () => Promise<boolean>;
 }
 
@@ -66,7 +78,7 @@ export interface AnimalsCrudDeps {
   reloadFromAdapter: () => Promise<void>;
   reloadFromAdapterSilently: () => Promise<void>;
   notify: (message: string) => void;
-  reportPersistenceFailure: (action: string, error: unknown) => void;
+  reportPersistenceFailure: (action: string, error: unknown, options?: { partial?: boolean }) => void;
   rememberPhoto: (photoId: string, dataUrl: string) => void;
   forgetPhoto: (photoId: string) => void;
   saveSafetyRollingBackup: (snapshot: WorkspaceSnapshot) => Promise<unknown>;
@@ -86,14 +98,16 @@ export async function saveAnimalAction(
   linkParentTarget?: { childId: string; asSire: boolean },
   initialPhotos?: Array<OptimizedImagePayload & { caption?: string }>
 ): Promise<string | null> {
+  // Capture the base BEFORE enqueueing: the queue syncs stale storage first, refreshing
+  // snapshotRef with another tab's row, so reading it inside the task would make base === remote
+  // and a one-click save would silently overwrite that tab's edits (9.1).
+  const preSyncBase =
+    draft._concurrentBase ??
+    (draft.id ? deps.snapshotRef.current?.animals.find((a) => a.id === draft.id) : undefined);
   return runMutation(deps, async () => {
     const { _concurrentBase, _forceConcurrentOverwrite, ...cleanDraft } = draft;
     const adapter = deps.adapter;
-    // The copy this tab had on screen before the pre-write sync. An editor save names its own base;
-    // a one-click save (the profile's whole-record buttons) does not, so this is its base: the
-    // newer record on the device is merged with what this tab changed, never replaced by it.
-    const base =
-      _concurrentBase ?? deps.snapshotRef.current?.animals.find((a) => a.id === cleanDraft.id);
+    const base = preSyncBase;
     await syncStaleAndReload(adapter, deps.reloadFromAdapterSilently);
     const latestSnapshot = deps.snapshotRef.current ?? deps.fallbackSnapshot;
     const previous = cleanDraft.id
@@ -101,7 +115,7 @@ export async function saveAnimalAction(
       : undefined;
     const birthDateIso = cleanDraft.birthDateIso;
     const lateParents =
-      !birthDateIso || !/^\d{4}-\d{2}-\d{2}$/.test(birthDateIso)
+      !birthDateIso || !YMD_DATE.test(birthDateIso)
         ? []
         : (
             [
@@ -111,7 +125,7 @@ export async function saveAnimalAction(
           ).flatMap(([role, id]) => {
             const parent = id ? latestSnapshot?.animals.find((a) => a.id === id) : undefined;
             return parent?.birthDateIso &&
-              /^\d{4}-\d{2}-\d{2}$/.test(parent.birthDateIso) &&
+              YMD_DATE.test(parent.birthDateIso) &&
               parent.birthDateIso > birthDateIso
               ? [`${role}${parent.name.trim() ? ` ${parent.name.trim()}` : ''} (born ${parent.birthDateIso})`]
               : [];
@@ -175,7 +189,7 @@ export async function saveAnimalAction(
       // Sold/Deceased/Culled.
       status: cleanDraft.status || previous?.status || 'Active',
       archived: cleanDraft.archived ?? previous?.archived ?? false,
-      needsAttention: Boolean(cleanDraft.needsAttention),
+      needsAttention: cleanDraft.needsAttention ?? previous?.needsAttention ?? false,
       ignoredConflicts: resolvedIgnored,
       genotype: parsedGeno,
       genotypeRaw: normalizedRaw,
@@ -187,6 +201,31 @@ export async function saveAnimalAction(
       createdAt: cleanDraft.createdAt || previous?.createdAt || adjustedTs,
       updatedAt: adjustedTs,
     };
+
+    // An editor save carries the copy the form opened on. If another tab changed the herd state
+    // that owns this row (status or archive), offloaded or removed it, or restored the workspace
+    // after the form opened, the stale copy is refused instead of written over the newer state.
+    if (_concurrentBase) {
+      const openedBase = _concurrentBase;
+      const openedRestoreAtIso = openedBase._openedAtRestoreIso;
+      const currentRestoreAtIso = latestSnapshot?.settings.lastRestoreMeta?.restoredAtIso;
+      const restoreChanged =
+        (openedRestoreAtIso ?? undefined) !== (currentRestoreAtIso ?? undefined);
+      const herdStateChanged =
+        !previous ||
+        openedBase.status !== previous.status ||
+        Boolean(openedBase.archived) !== Boolean(previous.archived) ||
+        (openedBase.offloadedColdKey ?? '') !== (previous.offloadedColdKey ?? '') ||
+        (openedBase.offloadedAtIso ?? '') !== (previous.offloadedAtIso ?? '');
+      if (restoreChanged || herdStateChanged) {
+        throw new ConcurrentEditConflictError(
+          [],
+          previous ?? null,
+          STALE_ANIMAL_SAVE_MESSAGE,
+          { reloadOnly: true }
+        );
+      }
+    }
 
     let animal = candidateAnimal;
     let mergedRemoteLabels: string[] = [];
@@ -205,7 +244,10 @@ export async function saveAnimalAction(
           );
           return null;
         }
-        throw new ConcurrentEditConflictError(mergeResult.conflictingFields, previous);
+        throw new ConcurrentEditConflictError(mergeResult.conflictingFields, previous, undefined, {
+          mergedRemoteFields: mergeResult.mergedRemoteFields,
+          overwriteFields: getAnimalOverwriteChangedFields(previous, candidateAnimal),
+        });
       }
       if (mergeResult.status === 'merged') {
         animal = mergeResult.mergedAnimal;
@@ -213,8 +255,12 @@ export async function saveAnimalAction(
       }
     }
 
+    let primaryWritten = false;
     try {
+      const beforeSnapshot = latestSnapshot ?? deps.snapshotRef.current ?? deps.fallbackSnapshot;
+      await (await loadPendingKeeperAction()).b('save', beforeSnapshot);
       await adapter.saveAnimal(animal);
+      primaryWritten = true;
       await deps.recordOutboxOps(
         diffEntityFieldsToOperations({
           entityType: 'animal',
@@ -294,10 +340,11 @@ export async function saveAnimalAction(
       }
 
       await deps.reloadFromAdapter();
-      const baseNotify =
+      const baseNotify = localSaveNotice(
         initialPhotos && initialPhotos.length > 0
           ? `${animal.name} saved with ${initialPhotos.length} optimized photo(s).`
-          : `${animal.name} (${animal.tattoo || 'No ID'}) saved.`;
+          : `${animal.name} (${animal.tattoo || 'No ID'}) saved.`
+      );
       deps.notify(
         mergedRemoteLabels.length > 0
           ? `${baseNotify} Merged concurrent updates (${mergedRemoteLabels.join(', ')}).`
@@ -305,17 +352,39 @@ export async function saveAnimalAction(
       );
       return animal.id;
     } catch (err) {
-      deps.reportPersistenceFailure(`save ${animal.name}`, err);
+      if (primaryWritten) {
+        await deps.reloadFromAdapter().catch(() => undefined);
+        deps.reportPersistenceFailure(`save ${animal.name}`, err, { partial: true });
+      } else {
+        deps.reportPersistenceFailure(`save ${animal.name}`, err);
+      }
       return null;
+    } finally {
+      await (await loadPendingKeeperAction()).c();
     }
   });
+}
+
+/** Record captured during archive/restore so Undo can safely revert only unchanged rows. */
+export interface ArchiveUndoRecord {
+  id: string;
+  previousArchived: boolean;
+  previousStatus: Animal['status'];
+  expectedRev: number | undefined;
+}
+
+export interface UndoRestoreResult {
+  ok: boolean;
+  conflict?: boolean;
+  reason?: string;
 }
 
 /** Archive or restore a batch of animals, auto-offloading retired stock when configured. */
 export async function archiveAnimalsAction(
   deps: AnimalsCrudDeps,
   animalIds: string[],
-  archived: boolean
+  archived: boolean,
+  onUndoRecords?: (records: ArchiveUndoRecord[]) => void
 ): Promise<void> {
   if (animalIds.length === 0) return;
   return runMutation(deps, async () => {
@@ -325,6 +394,7 @@ export async function archiveAnimalsAction(
     const ts = deps.nowIsoUtc();
     const ops: SyncOperation[] = [];
     const updatedBatch: Animal[] = [];
+    const undoRecords: ArchiveUndoRecord[] = [];
 
     for (const animal of currentSnapshot.animals) {
       if (!idSet.has(animal.id)) continue;
@@ -351,6 +421,12 @@ export async function archiveAnimalsAction(
         updatedAt: ts,
       };
       updatedBatch.push(updated);
+      undoRecords.push({
+        id: animal.id,
+        previousArchived: Boolean(animal.archived),
+        previousStatus: animal.status,
+        expectedRev: rev,
+      });
       ops.push(
         ...diffEntityFieldsToOperations({
           entityType: 'animal',
@@ -365,12 +441,14 @@ export async function archiveAnimalsAction(
     }
 
     if (updatedBatch.length === 0) {
-      deps.notify(`Already in ${archived ? 'Archived' : 'Active herd'}.`);
+      deps.notify(`Already in ${archived ? 'Archived' : 'Active Herd'}.`);
       return;
     }
 
+    let primaryWritten = false;
     try {
       await deps.adapter.saveAnimalsBatch(updatedBatch);
+      primaryWritten = true;
       await deps.recordOutboxOps(ops);
       const autoOffloadIds =
         archived && currentSnapshot.settings.autoOffloadRetiredToOpfs && deps.isOpfsSupported()
@@ -395,19 +473,31 @@ export async function archiveAnimalsAction(
               openChoresArchived === 1 ? 'stays' : 'stay'
             } in Tasks, marked Sold or Archived.`
           : '';
+      onUndoRecords?.(undoRecords);
       deps.notify(
-        archived
-          ? `Moved ${updatedBatch.length} animal${updatedBatch.length === 1 ? '' : 's'} to Archived (retained for pedigrees).${choreNote}`
-          : `Moved ${updatedBatch.length} animal${updatedBatch.length === 1 ? '' : 's'} back to Active herd. Details cleared by a delete stay cleared.`
+        localSaveNotice(
+          archived
+            ? `Moved ${updatedBatch.length} animal${updatedBatch.length === 1 ? '' : 's'} to Archived (retained for pedigrees).`
+            : `Moved ${updatedBatch.length} animal${updatedBatch.length === 1 ? '' : 's'} back to Active Herd. Details cleared by a delete stay cleared.`
+        ) + (archived ? choreNote : '')
       );
     } catch (err) {
-      deps.reportPersistenceFailure(archived ? 'archive animal(s)' : 'restore animal(s)', err);
+      if (primaryWritten) await deps.reloadFromAdapter().catch(() => undefined);
+      if (primaryWritten) {
+        deps.reportPersistenceFailure(
+          archived ? 'archive animal(s)' : 'restore animal(s)',
+          err,
+          { partial: true }
+        );
+      } else {
+        deps.reportPersistenceFailure(archived ? 'archive animal(s)' : 'restore animal(s)', err);
+      }
     }
   });
 }
 
 /**
- * The record left in place of a deleted animal (DEF-DEL-INUSE): name, sex, colour, tattoo, birth date,
+ * The record left in place of a deleted animal (DEF-DEL-INUSE): name, sex, color, tattoo, birth date,
  * registration number, GC number, breed and the parent links a pedigree reads upward. No legs, no show
  * title, no notes, and nothing invented: a value that was never entered stays blank.
  */
@@ -445,6 +535,7 @@ function describeDeletedAnimals(
   ids: ReadonlySet<string>
 ): string {
   const names = doomed.filter((a) => ids.has(a.id)).map((a) => a.name?.trim() || 'unnamed');
+  if (names.length === 0) return 'No animals were moved to Deleted.';
   const one = names.length < 2;
   const list =
     names.length > 3
@@ -492,7 +583,7 @@ function describeDeletedAnimals(
           openChores === 1 ? 'stays' : 'stay'
         } in Tasks, marked Archived.`
       : '';
-  return `${list} moved to Archived. Restore to Active Herd brings ${one ? 'it' : 'them'} back without ${one ? 'its' : 'their'} cleared details. Cleared with ${one ? 'it' : 'them'}: ${cleared || 'none'}. Linked to ${one ? 'it' : 'them'}: ${linked || 'none'}.${choreNote} Kits keep a marker. Backups: Hub → System Backup.`;
+  return `${list} moved to Deleted. Restore to Active brings ${one ? 'it' : 'them'} back without ${one ? 'its' : 'their'} cleared details. Cleared with ${one ? 'it' : 'them'}: ${cleared || 'none'}. Linked to ${one ? 'it' : 'them'}: ${linked || 'none'}.${choreNote} Kits keep a marker. Backups: Hub → System Backup.`;
 }
 
 export async function deleteAnimalsBatchAction(
@@ -510,7 +601,7 @@ export async function deleteAnimalsBatchAction(
       await deps.saveSafetyRollingBackup(snap);
     } catch (err) {
       deps.reportPersistenceFailure('safety copy', err);
-      deps.notify('The safety copy failed; nothing was deleted.');
+      deps.notify('The Backup Copy failed, so nothing was deleted. Export a backup first.');
       return false;
     }
 
@@ -526,39 +617,152 @@ export async function deleteAnimalsBatchAction(
       timestamp: ts,
     };
 
+    let primaryWritten = false;
     try {
       // DEF-DEL-INUSE (delete-animal-in-use): the breeding row keeps its sire/dam id. The id still
       // points at a real row, because the stub written below keeps the same id, so no breeding row
       // points at nothing and the certificate still reaches the parent.
-      await deps.adapter.deleteAnimalsBatch([...ids]);
-
       // DEF-DEL-INUSE (delete-keeps-stub): the record goes, a stub stays, so the pedigree of every
       // animal above it still reads by name and GC number. Nothing is invented; a blank stays blank.
-      for (const a of doomed) {
-        if (!ids.has(a.id)) continue;
-        const stub = buildAnimalStub(a, ts, deps.nextEntityRev(a.id, a._rev));
-        await deps.adapter.saveAnimal(stub);
-        ops.push(...diffEntityFieldsToOperations({ ...opBase, entityType: 'animal', previous: a, next: stub }));
+      // One atomic replace (9.3): no delete-then-stub gap a crash could strand dangling links in.
+      const stubs = doomed
+        .filter((a) => ids.has(a.id))
+        .map((a) => buildAnimalStub(a, ts, deps.nextEntityRev(a.id, a._rev)));
+      await deps.adapter.replaceAnimalsWithStubsBatch(stubs);
+      primaryWritten = true;
+      for (const stub of stubs) {
+        const previous = doomed.find((a) => a.id === stub.id);
+        ops.push(...diffEntityFieldsToOperations({ ...opBase, entityType: 'animal', previous, next: stub }));
       }
 
-      for (const photo of snap.animalPhotos ?? []) {
-        if (ids.has(photo.animalId)) {
-          deps.forgetPhoto(photo.id);
+      // Free photos that are now unused: deleted animals' photos plus any other orphans.
+      // Count comes from the pure pruner so the keeper sees one toast only when something was freed.
+      let freedPhotoCount = 0;
+      const removedPhotoIds: string[] = [];
+      try {
+        const { removeOrphanPhotosFromSnapshotPure } = await import('../../domain/photoMaintenance');
+        const probeAnimals = (snap.animals ?? []).filter((a) => !ids.has(a.id));
+        const probe = { ...snap, animals: probeAnimals } as WorkspaceSnapshot;
+        const pruneResult = removeOrphanPhotosFromSnapshotPure(probe);
+        if (pruneResult.removedCount > 0) {
+          freedPhotoCount = pruneResult.removedCount;
+          removedPhotoIds.push(...pruneResult.removedPhotoIds);
+          if (deps.adapter.deleteAnimalPhotosBatch) {
+            await deps.adapter.deleteAnimalPhotosBatch(pruneResult.removedPhotoIds);
+          } else if (deps.adapter.deleteAnimalPhoto) {
+            for (const pid of pruneResult.removedPhotoIds) {
+              await deps.adapter.deleteAnimalPhoto(pid);
+            }
+          }
+          const photosById = new Map((snap.animalPhotos ?? []).map((p) => [p.id, p]));
+          for (const pid of pruneResult.removedPhotoIds) {
+            deps.forgetPhoto(pid);
+            // Sync the removal too, so another device does not keep the deleted photo row.
+            ops.push(
+              createOutboxOperation({
+                entityType: 'photo',
+                entityUuid: pid,
+                deviceId: deps.deviceId,
+                logicalCounter: deps.allocateNextLogicalCounter(),
+                fieldName: '__delete__',
+                newValue: true,
+                timestamp: ts,
+                recordRev: deps.nextEntityRev(pid, photosById.get(pid)?._rev),
+              })
+            );
+          }
         }
+      } catch {
+        // Ignore pruner failure; delete already succeeded.
       }
 
       if (deps.selectedAnimalId && ids.has(deps.selectedAnimalId)) deps.clearSelectedAnimal();
       if (deps.pedigreeAnimalId && ids.has(deps.pedigreeAnimalId)) deps.clearPedigreeAnimal();
       await deps.recordOutboxOps(ops);
       await deps.reloadFromAdapter();
-      deps.notify(describeDeletedAnimals(snap, doomed, ids));
+      const photoNote =
+        freedPhotoCount > 0
+          ? ` Removed ${freedPhotoCount} unused photo${freedPhotoCount === 1 ? '' : 's'}.`
+          : '';
+      const deletedMessage = describeDeletedAnimals(snap, doomed, ids) + photoNote;
+      deps.notify(
+        localSaveNotice(
+          deletedMessage,
+          `Deleted on this device only. Not sent. ${deletedMessage}`
+        )
+      );
       return true;
     } catch (err) {
-      deps.reportPersistenceFailure('delete selected animal(s)', err);
+      if (primaryWritten) await deps.reloadFromAdapter().catch(() => undefined);
+      if (primaryWritten) {
+        deps.reportPersistenceFailure('delete selected animal(s)', err, { partial: true });
+      } else {
+        deps.reportPersistenceFailure('delete selected animal(s)', err);
+      }
       deps.notify(
         'Delete failed; some records may remain. Check the herd list.'
       );
       return false;
+    }
+  });
+}
+
+/** Revert a bulk archive/restore only if every affected animal is still present and unchanged. */
+export async function restoreAnimalsForUndoAction(
+  deps: AnimalsCrudDeps,
+  records: ArchiveUndoRecord[]
+): Promise<UndoRestoreResult> {
+  if (records.length === 0) return { ok: true };
+  return runMutation(deps, async () => {
+    const currentSnapshot = deps.snapshotRef.current;
+    if (!currentSnapshot) {
+      return { ok: false, reason: 'Storage is not ready yet. Nothing was undone.' };
+    }
+    const ts = deps.nowIsoUtc();
+    const updatedBatch: Animal[] = [];
+    const ops: SyncOperation[] = [];
+    for (const rec of records) {
+      const current = currentSnapshot.animals.find((a) => a.id === rec.id);
+      if (!current || current._rev !== rec.expectedRev) {
+        const message =
+          'A record changed or was removed in another tab. Nothing was undone.';
+        deps.notify(message);
+        return { ok: false, conflict: true, reason: message };
+      }
+      const nextRev = deps.nextEntityRev(current.id, current._rev);
+      const updated: Animal = {
+        ...current,
+        archived: rec.previousArchived,
+        status: rec.previousStatus,
+        _rev: nextRev,
+        updatedAt: ts,
+      };
+      updatedBatch.push(updated);
+      ops.push(
+        ...diffEntityFieldsToOperations({
+          entityType: 'animal',
+          previous: current,
+          next: updated,
+          deviceId: deps.deviceId,
+          nextCounter: deps.allocateNextLogicalCounter,
+          timestamp: ts,
+          recordRev: nextRev,
+        })
+      );
+    }
+    try {
+      await deps.adapter.saveAnimalsBatch(updatedBatch);
+      await deps.recordOutboxOps(ops);
+      await deps.reloadFromAdapter();
+      deps.notify(
+        localSaveNotice(
+          `Undid change for ${updatedBatch.length} animal${updatedBatch.length === 1 ? '' : 's'}.`
+        )
+      );
+      return { ok: true };
+    } catch (err) {
+      deps.reportPersistenceFailure('undo archive change', err);
+      return { ok: false, reason: 'Could not undo that change. Please check your device storage.' };
     }
   });
 }
@@ -574,7 +778,12 @@ export interface AnimalsCrud {
     linkParentTarget?: { childId: string; asSire: boolean },
     initialPhotos?: Array<OptimizedImagePayload & { caption?: string }>
   ) => Promise<string | null>;
-  archiveAnimals: (animalIds: string[], archived: boolean) => Promise<void>;
+  archiveAnimals: (
+    animalIds: string[],
+    archived: boolean,
+    onUndoRecords?: (records: ArchiveUndoRecord[]) => void
+  ) => Promise<void>;
+  restoreAnimalsForUndo: (records: ArchiveUndoRecord[]) => Promise<UndoRestoreResult>;
   deleteAnimalsBatch: (animalIds: string[]) => Promise<boolean>;
   deleteAnimal: (animal: Animal) => Promise<boolean>;
 }
@@ -602,8 +811,17 @@ export function useAnimalsCrud(deps: AnimalsCrudDeps): AnimalsCrud {
   );
 
   const archiveAnimals = useCallback(
-    (animalIds: string[], archived: boolean) => archiveAnimalsAction(deps, animalIds, archived),
+    (
+      animalIds: string[],
+      archived: boolean,
+      onUndoRecords?: (records: ArchiveUndoRecord[]) => void
+    ) => archiveAnimalsAction(deps, animalIds, archived, onUndoRecords),
     [deps.enqueueStoreMutation, deps.deviceId, deps.nextEntityRev, deps.recordOutboxOps, deps.reloadFromAdapter, deps.notify, deps.reportPersistenceFailure, deps.adapter, deps.getOffloadAnimals, deps.isOpfsSupported]
+  );
+
+  const restoreAnimalsForUndo = useCallback(
+    (records: ArchiveUndoRecord[]) => restoreAnimalsForUndoAction(deps, records),
+    [deps.enqueueStoreMutation, deps.deviceId, deps.nextEntityRev, deps.recordOutboxOps, deps.reloadFromAdapter, deps.notify, deps.reportPersistenceFailure, deps.adapter]
   );
 
   const deleteAnimalsBatch = useCallback(
@@ -616,5 +834,5 @@ export function useAnimalsCrud(deps: AnimalsCrudDeps): AnimalsCrud {
     [deleteAnimalsBatch, deps]
   );
 
-  return { saveAnimal, archiveAnimals, deleteAnimalsBatch, deleteAnimal };
+  return { saveAnimal, archiveAnimals, restoreAnimalsForUndo, deleteAnimalsBatch, deleteAnimal };
 }

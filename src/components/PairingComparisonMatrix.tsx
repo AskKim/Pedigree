@@ -23,7 +23,7 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useId, useMemo, useState } from 'react';
 import { useSpeciesReset } from '../hooks/useSpeciesReset';
 import { Animal, getSpeciesParentLabels, isAnimalArchived, SpeciesProfile } from '../domain/models';
 import {
@@ -36,6 +36,13 @@ import {
   selectDefaultMatrixCandidateIds,
 } from '../domain/pairingMatrix';
 import { ColorGeneticsNotice } from './ColorGeneticsNotice';
+import { isAppRouteEnabled } from '@app/ModuleHider';
+import {
+  createDefaultGoalPairEvaluator,
+  findBestPairsForGoal,
+  parseMaxCoiPercentInput,
+  type GeneticGoalFinderResult,
+} from '../domain/geneticGoalFinder';
 
 const UI_MAX_SELECTABLE_CANDIDATES = Math.min(24, MAX_MATRIX_CANDIDATES);
 
@@ -68,6 +75,17 @@ export function PairingComparisonMatrix({
   const [maxCoiFilter, setMaxCoiFilter] = useState<string>('all');
   const [isPickerOpen, setIsPickerOpen] = useState<boolean>(true);
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
+  const [finderMode, setFinderMode] = useState<'compare' | 'goal'>('compare');
+  const [goalVariety, setGoalVariety] = useState<string>('');
+  const [goalMaxCoiInput, setGoalMaxCoiInput] = useState<string>('');
+  const [goalExcludeCarriers, setGoalExcludeCarriers] = useState<boolean>(false);
+  const [goalResult, setGoalResult] = useState<{
+    result: GeneticGoalFinderResult;
+    searchedVariety: string;
+    searchedMaxCoiInput: string;
+    searchedExcludeCarriers: boolean;
+  } | null>(null);
+  const geneticsEnabled = isAppRouteEnabled('genetics');
 
   const anchorPool = anchorRole === 'dam' ? females : males;
   const candidatePool = anchorRole === 'dam' ? males : females;
@@ -78,6 +96,10 @@ export function PairingComparisonMatrix({
     setHideDangerRisks(false);
     setMaxCoiFilter('all');
     setExpandedRowKey(null);
+    setGoalVariety('');
+    setGoalMaxCoiInput('');
+    setGoalExcludeCarriers(false);
+    setGoalResult(null);
     const defaultAnchor =
       anchorRole === 'dam'
         ? females.find((f) => f.id === activeDamId) ?? females[0]
@@ -125,8 +147,10 @@ export function PairingComparisonMatrix({
 
   const selectedIdSet = useMemo(() => new Set(selectedCandidateIds), [selectedCandidateIds]);
 
+  const deferredCandidateSearch = useDeferredValue(candidateSearch);
+
   const filteredCandidatePickerList = useMemo(() => {
-    const q = candidateSearch.trim().toLowerCase();
+    const q = deferredCandidateSearch.trim().toLowerCase();
     return candidatePool.filter((c) => {
       if (c.id === anchorId) return false;
       if (!q) return true;
@@ -137,7 +161,7 @@ export function PairingComparisonMatrix({
         (c.variety || '').toLowerCase().includes(q)
       );
     });
-  }, [candidatePool, anchorId, candidateSearch]);
+  }, [candidatePool, anchorId, deferredCandidateSearch]);
 
   const selectedCandidates = useMemo(
     () => candidatePool.filter((c) => selectedIdSet.has(c.id)),
@@ -287,36 +311,73 @@ export function PairingComparisonMatrix({
           </p>
         </div>
 
-        <div
-          role="group"
-          aria-label="Comparison anchor direction"
-          className="inline-flex rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] p-1 shrink-0 self-start"
-        >
-          <button
-            type="button"
-            onClick={() => handleSwitchAnchorRole('dam')}
-            aria-pressed={anchorRole === 'dam'}
-            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
-              anchorRole === 'dam'
-                ? 'bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)]'
-                : 'text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]'
-            }`}
-          >
-            1 {speciesProfile.femaleLabel} vs. {speciesProfile.maleLabel}s
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSwitchAnchorRole('sire')}
-            aria-pressed={anchorRole === 'sire'}
-            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
-              anchorRole === 'sire'
-                ? 'bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)]'
-                : 'text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]'
-            }`}
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
-            1 {speciesProfile.maleLabel} vs. {speciesProfile.femaleLabel}s
-          </button>
+        <div className="flex flex-col sm:items-end gap-2 shrink-0">
+          {geneticsEnabled && (
+            <div
+              role="group"
+              aria-label="Pairing finder mode"
+              className="inline-flex rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] p-1 shrink-0"
+            >
+              <button
+                type="button"
+                aria-pressed={finderMode === 'compare'}
+                onClick={() => setFinderMode('compare')}
+                className={`min-h-11 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)] ${
+                  finderMode === 'compare'
+                    ? 'bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)]'
+                    : 'text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]'
+                }`}
+              >
+                Compare one animal
+              </button>
+              <button
+                type="button"
+                aria-pressed={finderMode === 'goal'}
+                onClick={() => setFinderMode('goal')}
+                className={`min-h-11 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)] ${
+                  finderMode === 'goal'
+                    ? 'bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)]'
+                    : 'text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]'
+                }`}
+              >
+                Goal Finder
+              </button>
+            </div>
+          )}
+
+          {(!geneticsEnabled || finderMode === 'compare') && (
+            <div
+              role="group"
+              aria-label="Comparison anchor direction"
+              className="inline-flex rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] p-1 shrink-0 self-start sm:self-end"
+            >
+              <button
+                type="button"
+                onClick={() => handleSwitchAnchorRole('dam')}
+                aria-pressed={anchorRole === 'dam'}
+                className={`min-h-11 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+                  anchorRole === 'dam'
+                    ? 'bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)]'
+                    : 'text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]'
+                }`}
+              >
+                1 {speciesProfile.femaleLabel} vs. {speciesProfile.maleLabel}s
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchAnchorRole('sire')}
+                aria-pressed={anchorRole === 'sire'}
+                className={`min-h-11 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+                  anchorRole === 'sire'
+                    ? 'bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)]'
+                    : 'text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]'
+                }`}
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
+                1 {speciesProfile.maleLabel} vs. {speciesProfile.femaleLabel}s
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -325,6 +386,169 @@ export function PairingComparisonMatrix({
           Add at least one {speciesProfile.maleLabel} and one {speciesProfile.femaleLabel} in your{' '}
           {speciesProfile.name} Herd (or enable &ldquo;Include Archived&rdquo; above) to compare
           pairings side by side.
+        </div>
+      ) : geneticsEnabled && finderMode === 'goal' ? (
+        <div className="space-y-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const trimmedVariety = goalVariety.trim();
+              const evaluator = createDefaultGoalPairEvaluator(
+                herdById,
+                speciesProfile.name,
+                trimmedVariety
+              );
+              setGoalResult({
+                result: findBestPairsForGoal({
+                  males,
+                  females,
+                  speciesName: speciesProfile.name,
+                  targetVariety: trimmedVariety,
+                  maxCoiPercent: parseMaxCoiPercentInput(goalMaxCoiInput),
+                  excludeCarriers: goalExcludeCarriers,
+                  evaluatePair: evaluator,
+                }),
+                searchedVariety: trimmedVariety,
+                searchedMaxCoiInput: goalMaxCoiInput,
+                searchedExcludeCarriers: goalExcludeCarriers,
+              });
+            }}
+            className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+          >
+            <div className="sm:col-span-5 space-y-1">
+              <label htmlFor={`${baseId}-goal-variety`} className="block text-xs font-semibold">
+                Target coat variety
+              </label>
+              <input
+                id={`${baseId}-goal-variety`}
+                type="text"
+                value={goalVariety}
+                onChange={(e) => setGoalVariety(e.target.value)}
+                placeholder="Leave blank to rank by lowest COI"
+                className="w-full min-h-11 px-3 py-2 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)]"
+              />
+            </div>
+            <div className="sm:col-span-3 space-y-1">
+              <label htmlFor={`${baseId}-goal-max-coi`} className="block text-xs font-semibold">
+                Max COI % (optional)
+              </label>
+              <input
+                id={`${baseId}-goal-max-coi`}
+                type="number"
+                min={0}
+                step="0.1"
+                inputMode="decimal"
+                value={goalMaxCoiInput}
+                onChange={(e) => setGoalMaxCoiInput(e.target.value)}
+                placeholder="No limit"
+                className="w-full min-h-11 px-3 py-2 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)]"
+              />
+            </div>
+            <div className="sm:col-span-2 flex items-center min-h-11">
+              <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer min-h-11">
+                <input
+                  type="checkbox"
+                  checked={goalExcludeCarriers}
+                  onChange={(e) => setGoalExcludeCarriers(e.target.checked)}
+                  className="h-4 w-4 rounded border-[var(--workspace-border)]"
+                />
+                <span>Carrier-free only</span>
+              </label>
+            </div>
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                className="w-full min-h-11 px-4 py-2 rounded-xl bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)]"
+              >
+                Find pairs
+              </button>
+            </div>
+          </form>
+
+          {goalResult && (() => {
+            const { result, searchedVariety, searchedMaxCoiInput, searchedExcludeCarriers } = goalResult;
+            const isDirty =
+              goalVariety.trim() !== searchedVariety ||
+              goalMaxCoiInput !== searchedMaxCoiInput ||
+              goalExcludeCarriers !== searchedExcludeCarriers;
+            return (
+              <div className="space-y-3">
+                <p role="status" aria-live="polite" className="text-xs text-[var(--workspace-muted)]">
+                  Showing {result.rankedPairs.length} matching pair
+                  {result.rankedPairs.length === 1 ? '' : 's'} from {result.evaluatedCount}{' '}
+                  evaluated ({result.totalEligiblePairs} total eligible).
+                  {result.truncated
+                    ? ` Limited to the first ${result.evaluatedCount} pairs to keep this device responsive.`
+                    : ''}
+                </p>
+
+                {isDirty && (
+                  <div className="p-3 rounded-xl border border-[var(--workspace-border)] bg-[var(--workspace-canvas)] text-xs text-[var(--workspace-muted)]">
+                    Filters changed — click <strong>Find pairs</strong> to update results.
+                  </div>
+                )}
+
+                {Boolean(searchedVariety) && result.hasCustomSpeciesFallback && (
+                  <div className="p-3 rounded-xl border border-[var(--workspace-border)] bg-[var(--workspace-canvas)] text-xs text-[var(--workspace-muted)]">
+                    Add parent genotypes to search by coat variety.
+                  </div>
+                )}
+
+                {result.rankedPairs.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-[var(--workspace-border)] bg-[var(--workspace-canvas)] text-xs text-[var(--workspace-muted)]">
+                    No eligible pairs matched those filters. Try widening the COI limit or clearing the variety filter.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-[var(--workspace-border)]">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-[var(--workspace-canvas)] border-b border-[var(--workspace-border)] text-[var(--workspace-muted)]">
+                          <th className="py-2.5 px-3 font-semibold">Pairing</th>
+                          <th className="py-2.5 px-3 font-semibold">Target %</th>
+                          <th className="py-2.5 px-3 font-semibold">COI %</th>
+                          <th className="py-2.5 px-3 font-semibold text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--workspace-border)]">
+                        {result.rankedPairs.map((item) => {
+                          const coiText = item.evaluation.hasPedigreeCycle
+                            ? 'Cycle'
+                            : `${item.evaluation.coiPercent.toFixed(2)}%${
+                                item.evaluation.isIncompleteZeroOutcross ? ' · Incomplete lineage' : ''
+                              }`;
+                          return (
+                            <tr key={item.pairKey} className="bg-[var(--workspace-surface)]">
+                              <td className="py-2.5 px-3 font-semibold text-[var(--workspace-ink)]">
+                                {item.sire.name} × {item.dam.name}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono tabular-nums">
+                                {searchedVariety
+                                  ? `${item.evaluation.targetProbabilityPercent.toFixed(1)}%${
+                                      item.evaluation.hasUnknownAlleles ? ' *' : ''
+                                    }`
+                                  : '—'}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono tabular-nums">{coiText}</td>
+                              <td className="py-2.5 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => onLoadPairingInLogger(item.sire.id, item.dam.id)}
+                                  className="min-h-11 px-3 py-1.5 rounded-lg bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold hover:opacity-95 inline-flex items-center gap-1 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)]"
+                                >
+                                  Load in Logger
+                                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       ) : (
         <>
@@ -624,7 +848,7 @@ export function PairingComparisonMatrix({
               aria-label="Pairing comparison matrix table"
               className="overflow-x-auto rounded-xl border border-[var(--workspace-border)]"
             >
-              <table aria-label="Pairing comparison matrix" className="w-full text-left border-collapse text-xs min-w-[780px]">
+              <table aria-label="Pairing comparison matrix" className="min-[40rem]:max-xl:min-w-0 min-w-[780px] w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--workspace-canvas)] border-b border-[var(--workspace-border)] text-[11px] font-semibold text-[var(--workspace-muted)]">
                     <th scope="col" className="py-2.5 px-3">
@@ -703,8 +927,8 @@ export function PairingComparisonMatrix({
                           </td>
 
                           {/* Projected COI % */}
-                          <td className="py-3 px-3 space-y-1 whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
+                          <td className="py-3 px-3 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-mono text-base font-semibold tabular-nums text-[var(--workspace-ink)]">
                                 {row.coiPercent.toFixed(2)}%
                               </span>
@@ -743,11 +967,11 @@ export function PairingComparisonMatrix({
                                     <span className="truncate text-[var(--workspace-ink)]" title={`${bn.name} (${bn.tattoo})`}>
                                       <span className="font-medium">{bn.name}</span>
                                       {bn.tattoo ? (
-                                        <span className="font-mono text-[10px] text-[var(--workspace-muted)] ml-1">
+                                        <>{' '}<span className="font-mono text-[10px] text-[var(--workspace-muted)]">
                                           ({bn.tattoo})
-                                        </span>
-                                      ) : null}
-                                      <span className="text-[10px] text-[var(--workspace-muted)] ml-1">
+                                        </span></>
+                                      ) : null}{' '}
+                                      <span className="text-[10px] text-[var(--workspace-muted)]">
                                         {bn.sireAppearances}S/{bn.damAppearances}D
                                       </span>
                                     </span>
@@ -873,12 +1097,12 @@ export function PairingComparisonMatrix({
                           </td>
 
                           {/* Actions */}
-                          <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <td className="py-3 px-3 text-right">
                             <div className="flex flex-col items-end gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => onLoadPairingInLogger(row.sire.id, row.dam.id)}
-                                className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-[11px] font-semibold hover:opacity-95 inline-flex items-center gap-1"
+                                className="min-h-[34px] max-w-full px-2.5 py-1 rounded-lg bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-[11px] font-semibold hover:opacity-95 inline-flex flex-wrap justify-end items-center gap-1 whitespace-normal text-left"
                               >
                                 Load in Logger
                                 <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />

@@ -12,6 +12,7 @@
  */
 
 import { useMemo, useReducer } from 'react';
+import { resolveStateUpdate as resolve } from '@utils/browserUiHelpers';
 import { getAnimalCarrierDisclosures } from '../../domain/carrierGenetics';
 import { VarietyPresetDefinition } from '../../domain/geneticsEngine';
 import {
@@ -32,7 +33,7 @@ import {
 } from '../../domain/models';
 import { formatWeightInputValue } from '../../domain/models/weightInput';
 
-export interface AnimalEditorFormState {
+interface AnimalEditorFormState {
   tattoo: string;
   name: string;
   breed: string;
@@ -41,6 +42,8 @@ export interface AnimalEditorFormState {
   status: AnimalStatus;
   archived: boolean;
   needsAttention: boolean;
+  pedigreePending: boolean;
+  pedigreeRequestedDate: string;
   includeArchivedParents: boolean;
   birthDateIso: string;
   weightInput: string;
@@ -77,7 +80,7 @@ export interface AnimalEditorFormState {
   notes: string;
 }
 
-export interface AnimalEditorFormInit {
+interface AnimalEditorFormInit {
   initialAnimal: Animal | null;
   speciesProfile: SpeciesProfile;
   speciesAnimals: Animal[];
@@ -122,6 +125,8 @@ export function buildAnimalEditorFormState(init: AnimalEditorFormInit): AnimalEd
     status: initialAnimal?.status || 'Active',
     archived: initialAnimal ? isAnimalArchived(initialAnimal) : false,
     needsAttention: initialAnimal ? doesAnimalNeedAttention(initialAnimal) : false,
+    pedigreePending: Boolean(initialAnimal?.pedigreePending),
+    pedigreeRequestedDate: initialAnimal?.pedigreeRequestedDate || '',
     includeArchivedParents: buildIncludeArchivedParents(initialAnimal, speciesAnimals),
     birthDateIso: initialAnimal?.birthDateIso || '',
     weightInput: formatWeightInputValue(initialAnimal?.weightGrams || 0, preferredUnit),
@@ -161,7 +166,7 @@ export function buildAnimalEditorFormState(init: AnimalEditorFormInit): AnimalEd
 
 type Setter<T> = (value: T | ((prev: T) => T)) => void;
 
-export type AnimalEditorFormSetters = {
+type AnimalEditorFormSetters = {
   setTattoo: Setter<AnimalEditorFormState['tattoo']>;
   setName: Setter<AnimalEditorFormState['name']>;
   setBreed: Setter<AnimalEditorFormState['breed']>;
@@ -170,6 +175,8 @@ export type AnimalEditorFormSetters = {
   setStatus: Setter<AnimalEditorFormState['status']>;
   setArchived: Setter<AnimalEditorFormState['archived']>;
   setNeedsAttention: Setter<AnimalEditorFormState['needsAttention']>;
+  setPedigreePending: Setter<AnimalEditorFormState['pedigreePending']>;
+  setPedigreeRequestedDate: Setter<AnimalEditorFormState['pedigreeRequestedDate']>;
   setIncludeArchivedParents: Setter<AnimalEditorFormState['includeArchivedParents']>;
   setBirthDateIso: Setter<AnimalEditorFormState['birthDateIso']>;
   setWeightInput: Setter<AnimalEditorFormState['weightInput']>;
@@ -213,100 +220,216 @@ type AnimalEditorFormAction = {
   };
 }[keyof AnimalEditorFormState];
 
-function resolve<T>(prev: T, value: T | ((p: T) => T)): T {
-  return typeof value === 'function' ? (value as (p: T) => T)(prev) : value;
+type AnimalEditorFormHandler<K extends keyof AnimalEditorFormState> = (
+  state: AnimalEditorFormState,
+  action: Extract<AnimalEditorFormAction, { type: K }>
+) => AnimalEditorFormState;
+
+function applyAnimalEditorFormField<K extends keyof AnimalEditorFormState>(
+  state: AnimalEditorFormState,
+  field: K,
+  action: Extract<AnimalEditorFormAction, { type: K }>
+): AnimalEditorFormState {
+  const value = action.value as
+    | AnimalEditorFormState[K]
+    | ((prev: AnimalEditorFormState[K]) => AnimalEditorFormState[K]);
+  return { ...state, [field]: resolve(state[field], value) };
+}
+
+const applyAnimalEditorFormTattoo: AnimalEditorFormHandler<'tattoo'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'tattoo', action);
+
+const applyAnimalEditorFormName: AnimalEditorFormHandler<'name'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'name', action);
+
+const applyAnimalEditorFormBreed: AnimalEditorFormHandler<'breed'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'breed', action);
+
+const applyAnimalEditorFormVariety: AnimalEditorFormHandler<'variety'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'variety', action);
+
+const applyAnimalEditorFormSex: AnimalEditorFormHandler<'sex'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'sex', action);
+
+const applyAnimalEditorFormStatus: AnimalEditorFormHandler<'status'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'status', action);
+
+const applyAnimalEditorFormArchived: AnimalEditorFormHandler<'archived'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'archived', action);
+
+const applyAnimalEditorFormNeedsAttention: AnimalEditorFormHandler<'needsAttention'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'needsAttention', action);
+
+const applyAnimalEditorFormPedigreePending: AnimalEditorFormHandler<'pedigreePending'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'pedigreePending', action);
+
+const applyAnimalEditorFormPedigreeRequestedDate: AnimalEditorFormHandler<'pedigreeRequestedDate'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'pedigreeRequestedDate', action);
+
+const applyAnimalEditorFormIncludeArchivedParents: AnimalEditorFormHandler<'includeArchivedParents'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'includeArchivedParents', action);
+
+const applyAnimalEditorFormBirthDateIso: AnimalEditorFormHandler<'birthDateIso'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'birthDateIso', action);
+
+const applyAnimalEditorFormWeightInput: AnimalEditorFormHandler<'weightInput'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'weightInput', action);
+
+const applyAnimalEditorFormGenotypeRaw: AnimalEditorFormHandler<'genotypeRaw'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'genotypeRaw', action);
+
+const applyAnimalEditorFormShowLocusBuilder: AnimalEditorFormHandler<'showLocusBuilder'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'showLocusBuilder', action);
+
+const applyAnimalEditorFormRufusLevel: AnimalEditorFormHandler<'rufusLevel'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'rufusLevel', action);
+
+const applyAnimalEditorFormStagedPreset: AnimalEditorFormHandler<'stagedPreset'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'stagedPreset', action);
+
+const applyAnimalEditorFormStagedPresetChecks: AnimalEditorFormHandler<'stagedPresetChecks'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'stagedPresetChecks', action);
+
+const applyAnimalEditorFormSuspectedCarrierOf: AnimalEditorFormHandler<'suspectedCarrierOf'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'suspectedCarrierOf', action);
+
+const applyAnimalEditorFormConfirmedCarrierOf: AnimalEditorFormHandler<'confirmedCarrierOf'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'confirmedCarrierOf', action);
+
+const applyAnimalEditorFormClearedCarrierOf: AnimalEditorFormHandler<'clearedCarrierOf'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'clearedCarrierOf', action);
+
+const applyAnimalEditorFormRegistrationNumber: AnimalEditorFormHandler<'registrationNumber'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'registrationNumber', action);
+
+const applyAnimalEditorFormGrandChampionNumber: AnimalEditorFormHandler<'grandChampionNumber'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'grandChampionNumber', action);
+
+const applyAnimalEditorFormLegsCount: AnimalEditorFormHandler<'legsCount'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'legsCount', action);
+
+const applyAnimalEditorFormCageLocation: AnimalEditorFormHandler<'cageLocation'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'cageLocation', action);
+
+const applyAnimalEditorFormBreederName: AnimalEditorFormHandler<'breederName'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'breederName', action);
+
+const applyAnimalEditorFormOwnerName: AnimalEditorFormHandler<'ownerName'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'ownerName', action);
+
+const applyAnimalEditorFormOwnershipType: AnimalEditorFormHandler<'ownershipType'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'ownershipType', action);
+
+const applyAnimalEditorFormCulled: AnimalEditorFormHandler<'culled'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'culled', action);
+
+const applyAnimalEditorFormCullKind: AnimalEditorFormHandler<'cullKind'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'cullKind', action);
+
+const applyAnimalEditorFormCullDateIso: AnimalEditorFormHandler<'cullDateIso'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'cullDateIso', action);
+
+const applyAnimalEditorFormCullReason: AnimalEditorFormHandler<'cullReason'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'cullReason', action);
+
+const applyAnimalEditorFormDeceasedDateIso: AnimalEditorFormHandler<'deceasedDateIso'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'deceasedDateIso', action);
+
+const applyAnimalEditorFormDeathCause: AnimalEditorFormHandler<'deathCause'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'deathCause', action);
+
+const applyAnimalEditorFormSoldDateIso: AnimalEditorFormHandler<'soldDateIso'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'soldDateIso', action);
+
+const applyAnimalEditorFormSalePriceInput: AnimalEditorFormHandler<'salePriceInput'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'salePriceInput', action);
+
+const applyAnimalEditorFormPurchaseCostInput: AnimalEditorFormHandler<'purchaseCostInput'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'purchaseCostInput', action);
+
+const applyAnimalEditorFormBuyerName: AnimalEditorFormHandler<'buyerName'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'buyerName', action);
+
+const applyAnimalEditorFormForSale: AnimalEditorFormHandler<'forSale'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'forSale', action);
+
+const applyAnimalEditorFormAskingPriceInput: AnimalEditorFormHandler<'askingPriceInput'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'askingPriceInput', action);
+
+const applyAnimalEditorFormSaleNotes: AnimalEditorFormHandler<'saleNotes'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'saleNotes', action);
+
+const applyAnimalEditorFormSireId: AnimalEditorFormHandler<'sireId'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'sireId', action);
+
+const applyAnimalEditorFormDamId: AnimalEditorFormHandler<'damId'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'damId', action);
+
+const applyAnimalEditorFormNotes: AnimalEditorFormHandler<'notes'> = (state, action) =>
+  applyAnimalEditorFormField(state, 'notes', action);
+
+const ANIMAL_EDITOR_FORM_HANDLERS: {
+  [K in keyof AnimalEditorFormState]: AnimalEditorFormHandler<K>;
+} = {
+  tattoo: applyAnimalEditorFormTattoo,
+  name: applyAnimalEditorFormName,
+  breed: applyAnimalEditorFormBreed,
+  variety: applyAnimalEditorFormVariety,
+  sex: applyAnimalEditorFormSex,
+  status: applyAnimalEditorFormStatus,
+  archived: applyAnimalEditorFormArchived,
+  needsAttention: applyAnimalEditorFormNeedsAttention,
+  pedigreePending: applyAnimalEditorFormPedigreePending,
+  pedigreeRequestedDate: applyAnimalEditorFormPedigreeRequestedDate,
+  includeArchivedParents: applyAnimalEditorFormIncludeArchivedParents,
+  birthDateIso: applyAnimalEditorFormBirthDateIso,
+  weightInput: applyAnimalEditorFormWeightInput,
+  genotypeRaw: applyAnimalEditorFormGenotypeRaw,
+  showLocusBuilder: applyAnimalEditorFormShowLocusBuilder,
+  rufusLevel: applyAnimalEditorFormRufusLevel,
+  stagedPreset: applyAnimalEditorFormStagedPreset,
+  stagedPresetChecks: applyAnimalEditorFormStagedPresetChecks,
+  suspectedCarrierOf: applyAnimalEditorFormSuspectedCarrierOf,
+  confirmedCarrierOf: applyAnimalEditorFormConfirmedCarrierOf,
+  clearedCarrierOf: applyAnimalEditorFormClearedCarrierOf,
+  registrationNumber: applyAnimalEditorFormRegistrationNumber,
+  grandChampionNumber: applyAnimalEditorFormGrandChampionNumber,
+  legsCount: applyAnimalEditorFormLegsCount,
+  cageLocation: applyAnimalEditorFormCageLocation,
+  breederName: applyAnimalEditorFormBreederName,
+  ownerName: applyAnimalEditorFormOwnerName,
+  ownershipType: applyAnimalEditorFormOwnershipType,
+  culled: applyAnimalEditorFormCulled,
+  cullKind: applyAnimalEditorFormCullKind,
+  cullDateIso: applyAnimalEditorFormCullDateIso,
+  cullReason: applyAnimalEditorFormCullReason,
+  deceasedDateIso: applyAnimalEditorFormDeceasedDateIso,
+  deathCause: applyAnimalEditorFormDeathCause,
+  soldDateIso: applyAnimalEditorFormSoldDateIso,
+  salePriceInput: applyAnimalEditorFormSalePriceInput,
+  purchaseCostInput: applyAnimalEditorFormPurchaseCostInput,
+  buyerName: applyAnimalEditorFormBuyerName,
+  forSale: applyAnimalEditorFormForSale,
+  askingPriceInput: applyAnimalEditorFormAskingPriceInput,
+  saleNotes: applyAnimalEditorFormSaleNotes,
+  sireId: applyAnimalEditorFormSireId,
+  damId: applyAnimalEditorFormDamId,
+  notes: applyAnimalEditorFormNotes,
+};
+
+function runAnimalEditorFormHandler<K extends keyof AnimalEditorFormState>(
+  state: AnimalEditorFormState,
+  action: Extract<AnimalEditorFormAction, { type: K }>
+): AnimalEditorFormState {
+  const handler: AnimalEditorFormHandler<K> = ANIMAL_EDITOR_FORM_HANDLERS[action.type];
+  return handler(state, action);
 }
 
 function animalEditorFormReducer(
   state: AnimalEditorFormState,
   action: AnimalEditorFormAction
 ): AnimalEditorFormState {
-  switch (action.type) {
-    case 'tattoo':
-      return { ...state, tattoo: resolve(state.tattoo, action.value) };
-    case 'name':
-      return { ...state, name: resolve(state.name, action.value) };
-    case 'breed':
-      return { ...state, breed: resolve(state.breed, action.value) };
-    case 'variety':
-      return { ...state, variety: resolve(state.variety, action.value) };
-    case 'sex':
-      return { ...state, sex: resolve(state.sex, action.value) };
-    case 'status':
-      return { ...state, status: resolve(state.status, action.value) };
-    case 'archived':
-      return { ...state, archived: resolve(state.archived, action.value) };
-    case 'needsAttention':
-      return { ...state, needsAttention: resolve(state.needsAttention, action.value) };
-    case 'includeArchivedParents':
-      return { ...state, includeArchivedParents: resolve(state.includeArchivedParents, action.value) };
-    case 'birthDateIso':
-      return { ...state, birthDateIso: resolve(state.birthDateIso, action.value) };
-    case 'weightInput':
-      return { ...state, weightInput: resolve(state.weightInput, action.value) };
-    case 'genotypeRaw':
-      return { ...state, genotypeRaw: resolve(state.genotypeRaw, action.value) };
-    case 'showLocusBuilder':
-      return { ...state, showLocusBuilder: resolve(state.showLocusBuilder, action.value) };
-    case 'rufusLevel':
-      return { ...state, rufusLevel: resolve(state.rufusLevel, action.value) };
-    case 'stagedPreset':
-      return { ...state, stagedPreset: resolve(state.stagedPreset, action.value) };
-    case 'stagedPresetChecks':
-      return { ...state, stagedPresetChecks: resolve(state.stagedPresetChecks, action.value) };
-    case 'suspectedCarrierOf':
-      return { ...state, suspectedCarrierOf: resolve(state.suspectedCarrierOf, action.value) };
-    case 'confirmedCarrierOf':
-      return { ...state, confirmedCarrierOf: resolve(state.confirmedCarrierOf, action.value) };
-    case 'clearedCarrierOf':
-      return { ...state, clearedCarrierOf: resolve(state.clearedCarrierOf, action.value) };
-    case 'registrationNumber':
-      return { ...state, registrationNumber: resolve(state.registrationNumber, action.value) };
-    case 'grandChampionNumber':
-      return { ...state, grandChampionNumber: resolve(state.grandChampionNumber, action.value) };
-    case 'legsCount':
-      return { ...state, legsCount: resolve(state.legsCount, action.value) };
-    case 'cageLocation':
-      return { ...state, cageLocation: resolve(state.cageLocation, action.value) };
-    case 'breederName':
-      return { ...state, breederName: resolve(state.breederName, action.value) };
-    case 'ownerName':
-      return { ...state, ownerName: resolve(state.ownerName, action.value) };
-    case 'ownershipType':
-      return { ...state, ownershipType: resolve(state.ownershipType, action.value) };
-    case 'culled':
-      return { ...state, culled: resolve(state.culled, action.value) };
-    case 'cullKind':
-      return { ...state, cullKind: resolve(state.cullKind, action.value) };
-    case 'cullDateIso':
-      return { ...state, cullDateIso: resolve(state.cullDateIso, action.value) };
-    case 'cullReason':
-      return { ...state, cullReason: resolve(state.cullReason, action.value) };
-    case 'deceasedDateIso':
-      return { ...state, deceasedDateIso: resolve(state.deceasedDateIso, action.value) };
-    case 'deathCause':
-      return { ...state, deathCause: resolve(state.deathCause, action.value) };
-    case 'soldDateIso':
-      return { ...state, soldDateIso: resolve(state.soldDateIso, action.value) };
-    case 'salePriceInput':
-      return { ...state, salePriceInput: resolve(state.salePriceInput, action.value) };
-    case 'purchaseCostInput':
-      return { ...state, purchaseCostInput: resolve(state.purchaseCostInput, action.value) };
-    case 'buyerName':
-      return { ...state, buyerName: resolve(state.buyerName, action.value) };
-    case 'forSale':
-      return { ...state, forSale: resolve(state.forSale, action.value) };
-    case 'askingPriceInput':
-      return { ...state, askingPriceInput: resolve(state.askingPriceInput, action.value) };
-    case 'saleNotes':
-      return { ...state, saleNotes: resolve(state.saleNotes, action.value) };
-    case 'sireId':
-      return { ...state, sireId: resolve(state.sireId, action.value) };
-    case 'damId':
-      return { ...state, damId: resolve(state.damId, action.value) };
-    case 'notes':
-      return { ...state, notes: resolve(state.notes, action.value) };
-  }
+  return runAnimalEditorFormHandler(state, action);
 }
 
 export function useAnimalEditorForm(init: AnimalEditorFormInit): AnimalEditorFormState & AnimalEditorFormSetters {
@@ -325,6 +448,8 @@ export function useAnimalEditorForm(init: AnimalEditorFormInit): AnimalEditorFor
     setStatus: (value) => dispatch({ type: 'status', value }),
     setArchived: (value) => dispatch({ type: 'archived', value }),
     setNeedsAttention: (value) => dispatch({ type: 'needsAttention', value }),
+    setPedigreePending: (value) => dispatch({ type: 'pedigreePending', value }),
+    setPedigreeRequestedDate: (value) => dispatch({ type: 'pedigreeRequestedDate', value }),
     setIncludeArchivedParents: (value) => dispatch({ type: 'includeArchivedParents', value }),
     setBirthDateIso: (value) => dispatch({ type: 'birthDateIso', value }),
     setWeightInput: (value) => dispatch({ type: 'weightInput', value }),

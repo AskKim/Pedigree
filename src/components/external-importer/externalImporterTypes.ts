@@ -32,6 +32,14 @@ export interface ExternalImporterPanelProps {
     optimizedPhotos: AnimalPhoto[],
     conflictSelections: ConflictSelectionMap
   ) => Promise<PlatformImportApplySummary | void>;
+  /** Rolls back newly added animals from a recorded import batch with a mandatory safety copy. */
+  onRollbackImportBatch?: (batchId: string) => Promise<{
+    ok: boolean;
+    removedCount: number;
+    keptBecauseReferenced: Array<{ id: string; name: string; reason: string }>;
+    alreadyUndone?: boolean;
+    error?: string;
+  }>;
   /**
    * A keeper picked a file for this importer. The hub clears the restore door's own refusal here:
    * that red sentence belongs to the attempt that raised it, and the other action is a new attempt.

@@ -20,6 +20,7 @@
 
 import { ArrowRight, BookOpen, X } from 'lucide-react';
 import React from 'react';
+import { useAccessibleDialog } from '@utils/useAccessibleDialog';
 
 /** The sixteen rows the dialog prints; a route row is dropped while that screen is hidden. */
 const SHORTCUT_HELP_ENTRIES: ReadonlyArray<{
@@ -33,7 +34,7 @@ const SHORTCUT_HELP_ENTRIES: ReadonlyArray<{
   { key: 'R', label: 'Herd Registry', desc: 'Open Herd (or Select Livestock Herd from Home)', route: 'herd' },
   { key: 'K', label: 'Bench', desc: 'Fast sequential cage-row entry for weights, BCS, trims & moves', route: 'bench' },
   { key: 'B', label: 'Breeding Record', desc: 'COI pairing check, Punnett predictions & births', route: 'breeding' },
-  { key: 'P', label: 'Pedigree Explorer', desc: 'Interactive 3–6 generation ancestry tree', route: 'pedigree' },
+  { key: 'P', label: 'Pedigree Explorer', desc: 'Interactive 3–8 generation ancestry tree', route: 'pedigree' },
   { key: 'F', label: 'Feed & Lot Ledger', desc: 'Feed purchases, tag OCR lot indexing & biosecurity purge', route: 'feed' },
   { key: 'E', label: 'Economics & 4-H Ledger', desc: 'Expenses, receipts, P&L margins, meat/pelt yields, mileage tax & 4-H/FFA books', route: 'economics' },
   { key: 'C', label: 'Client CRM & Waitlist', desc: 'Buyer contacts, ranked waitlist matching, deposits & sales agreements', route: 'crm' },
@@ -42,28 +43,43 @@ const SHORTCUT_HELP_ENTRIES: ReadonlyArray<{
   { key: 'O', label: 'Reports', desc: 'Reports, printable herd rosters & inventory summaries', route: 'reports' },
   { key: 'I', label: 'Import/Export', desc: 'System backups, native restores, sync & external exporters', route: 'importExport' },
   { key: 'S', label: 'Settings', desc: 'App preferences, calendar sync, appearance & diagnostics', route: 'settings' },
+  { key: '/ or Ctrl+K', label: 'Quick-Jump Finder', desc: 'Search active screens, animals, open tasks & memo notes' },
   { key: '?', label: 'Shortcuts Help', desc: 'Open this quick keyboard reference' },
   { key: 'Tab / Esc', label: 'Dialog Controls', desc: 'Cycle controls inside modals or press Esc to close' },
 ];
 
 export function ShortcutsHelpDialog({
-  dialogRef,
   onClose,
   onOpenHelpDocs,
   isRouteEnabled,
 }: {
-  dialogRef: React.RefObject<HTMLDivElement | null>;
+  /** Kept for callers that still hold a shell ref; the dialog owns its focus trap now. */
+  dialogRef?: React.RefObject<HTMLDivElement | null>;
   onClose: () => void;
   onOpenHelpDocs: () => void;
   isRouteEnabled: (route: string) => boolean;
 }) {
+  // This dialog loads as a lazy chunk, so the hook runs when the dialog mounts and its ref exists.
+  const dialogRef = useAccessibleDialog<HTMLDivElement>({ isOpen: true, onClose });
   const entries = SHORTCUT_HELP_ENTRIES.filter(
     (entry) => entry.route === undefined || isRouteEnabled(entry.route)
-  ).map((entry) =>
-    entry.route === 'bench' && !isRouteEnabled('cages')
-      ? { ...entry, desc: 'Fast sequential animal entry for weights, BCS & nail trims' }
-      : entry
-  );
+  ).map((entry) => {
+    let desc = entry.desc;
+    if (entry.route === 'bench' && !isRouteEnabled('cages')) {
+      desc = 'Fast sequential animal entry for weights, BCS & nail trims';
+    } else if (entry.route === 'breeding' && !isRouteEnabled('genetics')) {
+      desc = 'Log pairings, record births & schedule tasks';
+    } else if (
+      entry.route === 'importExport' &&
+      !isRouteEnabled('p2p-sync') &&
+      !isRouteEnabled('cloud-sync')
+    ) {
+      desc = 'System backups, native restores & external exporters';
+    } else if (entry.route === 'settings' && !isRouteEnabled('calendar')) {
+      desc = 'App preferences, appearance & diagnostics';
+    }
+    return desc === entry.desc ? entry : { ...entry, desc };
+  });
   const docsEnabled = isRouteEnabled('documentation');
 
   return (
@@ -76,7 +92,7 @@ export function ShortcutsHelpDialog({
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
-      className="fixed inset-0 kb-overlay z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center"
+      className="fixed inset-0 kb-overlay z-(--z-modal) bg-black/60 backdrop-blur-xs flex items-center justify-center"
     >
       <div className="bg-[var(--workspace-surface)] border border-[var(--workspace-border)] rounded-2xl w-full max-w-md p-6 space-y-4 focus:outline-none">
         <div className="flex items-start justify-between gap-3">

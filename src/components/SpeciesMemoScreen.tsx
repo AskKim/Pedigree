@@ -20,19 +20,28 @@ import {
   Check,
   CheckSquare,
   Eye,
+  FilePlus2,
   Heading2,
-  Info,
   Italic,
   List,
   Pencil,
+  Pin,
   Save,
   Smile,
   Square,
   Trash2,
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
+import { onBeforeUnload } from '@utils/browserUiHelpers';
 import { BackControl } from './BackControl';
-import { formatReadableDate, SpeciesProfile, todayDateIso } from '../domain/models';
+import { formatReadableDate, localDayIso, SpeciesProfile, todayDateIso } from '../domain/models';
+import {
+  appendMemoTemplate,
+  loadMemoPinPreference,
+  MEMO_STARTER_TEMPLATES,
+  saveMemoPinPreference,
+  type MemoTemplate,
+} from '../domain/memoTemplates';
 import {
   applyMemoFormatAction,
   MAX_SPECIES_MEMO_CHARS,
@@ -44,7 +53,12 @@ import {
   toggleMemoChecklistLine,
 } from '../domain/speciesMemo';
 
-export type MemoScope = 'species' | 'all';
+const SHARED_CLASS_1 = 'min-h-[34px] px-2.5 py-1 rounded-lg border border-[var(--workspace-border)] bg-[var(--workspace-surface)] hover:bg-[var(--workspace-subtle)] text-xs font-medium inline-flex items-center gap-1';
+const SHARED_CLASS_2 = 'bg-[var(--workspace-accent-fill)] text-[var(--workspace-accent-on-fill)]';
+const SHARED_CLASS_3 = 'text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]';
+const SHARED_CLASS_4 = 'text-xs text-[var(--workspace-muted)]';
+
+type MemoScope = 'species' | 'all';
 
 const ALL_SPECIES_MEMO_ID = '__all-species-memo__';
 const ALL_SPECIES_MEMO_OPTION = '__all-species__';
@@ -58,7 +72,6 @@ interface SpeciesMemoScreenProps {
   ) => Promise<void> | void;
   onBackToHub: () => void;
   onOpenJournal?: () => void;
-  onOpenBackupHub?: () => void;
   /** Every species pad offered in the scope dropdown, beside the All species entry. */
   speciesProfiles?: readonly Pick<SpeciesProfile, 'id' | 'name'>[];
   /** Which pad is showing: the active species pad or the shared All species pad. */
@@ -74,22 +87,27 @@ interface SpeciesMemoScreenProps {
 }
 
 export function renderInlineTokens(tokens: MemoInlineToken[]) {
-  return tokens.map((tok, i) => {
+  const seen = new Map<string, number>();
+  return tokens.map((tok) => {
+    const baseKey = `${tok.type}:${tok.text}`;
+    const occurrence = seen.get(baseKey) ?? 0;
+    seen.set(baseKey, occurrence + 1);
+    const key = `${baseKey}:${occurrence}`;
     if (tok.type === 'bold') {
       return (
-        <strong key={i} className="font-semibold text-[var(--workspace-ink)]">
+        <strong key={key} className="font-semibold text-[var(--workspace-ink)]">
           {tok.text}
         </strong>
       );
     }
     if (tok.type === 'italic') {
       return (
-        <em key={i} className="italic">
+        <em key={key} className="italic">
           {tok.text}
         </em>
       );
     }
-    return <React.Fragment key={i}>{tok.text}</React.Fragment>;
+    return <React.Fragment key={key}>{tok.text}</React.Fragment>;
   });
 }
 
@@ -98,7 +116,6 @@ export function SpeciesMemoScreen({
   onSaveMemo,
   onBackToHub,
   onOpenJournal,
-  onOpenBackupHub,
   speciesProfiles,
   memoScope = 'species',
   onSelectMemoScope,
@@ -108,7 +125,7 @@ export function SpeciesMemoScreen({
 }: SpeciesMemoScreenProps) {
   const isAllSpecies = memoScope === 'all';
   const targetId = isAllSpecies ? ALL_SPECIES_MEMO_ID : speciesProfile.id;
-  const targetName = isAllSpecies ? 'All species' : speciesProfile.name;
+  const targetName = isAllSpecies ? 'All Species' : speciesProfile.name;
   const persistedMemo = sanitizeSpeciesMemo(
     isAllSpecies ? allSpeciesMemoText ?? '' : speciesProfile.memoText ?? ''
   );
@@ -127,12 +144,20 @@ export function SpeciesMemoScreen({
   const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit');
   const [showEmojiBar, setShowEmojiBar] = useState<boolean>(true);
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState<boolean>(false);
+  const [templateNotice, setTemplateNotice] = useState<string>('');
+  const [pinToDashboard, setPinToDashboard] = useState<boolean>(() =>
+    isAllSpecies ? false : loadMemoPinPreference(speciesProfile.name)
+  );
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const templateButtonRef = useRef<HTMLButtonElement | null>(null);
+  const templateMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const activeTargetIdRef = useRef<string>(targetId);
   const draftRef = useRef<string>(draft);
   const lastSavedRef = useRef<string>(persistedMemo);
+  const wasConfirmClearRef = useRef(false);
   const onSaveTargetRef = useRef<
     (id: string, text: string, options?: { silent?: boolean }) => Promise<unknown> | void
   >(() => {});
@@ -148,20 +173,42 @@ export function SpeciesMemoScreen({
     return onSaveMemo(id, text, options);
   };
 
-  // Reset local editor cleanly when switching species or between a species pad and All species
+  // Reset local editor cleanly when switching species or between a species pad and All species.
+  // The store echoes our own save back as the persisted memo; when that echo equals the draft we
+  // already saved, keep the newer draft (a toolbar tap made during the save) instead of resetting.
   useEffect(() => {
     const prevId = activeTargetIdRef.current;
-    if (prevId !== targetId && draftRef.current !== lastSavedRef.current) {
+    const targetChanged = prevId !== targetId;
+    if (targetChanged && draftRef.current !== lastSavedRef.current) {
       void onSaveTargetRef.current(prevId, sanitizeSpeciesMemo(draftRef.current), { silent: true });
     }
     activeTargetIdRef.current = targetId;
     const clean = sanitizeSpeciesMemo(
       isAllSpecies ? allSpeciesMemoText ?? '' : speciesProfile.memoText ?? ''
     );
+    if (!targetChanged && clean === lastSavedRef.current) return;
     lastSavedRef.current = clean;
     setDraft(clean);
     setConfirmClear(false);
-  }, [targetId, isAllSpecies, speciesProfile.memoText, allSpeciesMemoText]);
+    setTemplateMenuOpen(false);
+    setTemplateNotice('');
+    setPinToDashboard(isAllSpecies ? false : loadMemoPinPreference(speciesProfile.name));
+  }, [targetId, isAllSpecies, speciesProfile.name, speciesProfile.memoText, allSpeciesMemoText]);
+
+  // Close template menu when clicking outside
+  useEffect(() => {
+    if (!templateMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        templateMenuWrapRef.current &&
+        !templateMenuWrapRef.current.contains(event.target as Node)
+      ) {
+        setTemplateMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [templateMenuOpen]);
 
   // Flush any pending unsaved text when navigating away (e.g. straight to Settings & Backups)
   useEffect(() => {
@@ -225,7 +272,7 @@ export function SpeciesMemoScreen({
     setDraft(res.nextText);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleMemoKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
       const key = e.key.toLowerCase();
       if (key === 'b') {
@@ -248,6 +295,46 @@ export function SpeciesMemoScreen({
     void onSaveTargetRef.current(targetId, next, { silent: true });
   };
 
+  const handleInsertTemplate = (template: MemoTemplate) => {
+    const result = appendMemoTemplate(draftRef.current, template.body, MAX_SPECIES_MEMO_CHARS);
+    setTemplateMenuOpen(false);
+    setViewMode('edit');
+    setDraft(result.nextText);
+    lastSavedRef.current = result.nextText;
+    void onSaveTargetRef.current(targetId, result.nextText, { silent: true });
+    pendingSelectionRef.current = {
+      start: result.nextText.length,
+      end: result.nextText.length,
+    };
+    if (result.truncated) {
+      setTemplateNotice(
+        `Added part of ${template.label} template — reached the ${MAX_SPECIES_MEMO_CHARS.toLocaleString('en-US')}-character limit. Existing notes were kept.`
+      );
+    } else {
+      setTemplateNotice(`Added ${template.label} template below your note.`);
+    }
+  };
+
+  const handleTogglePin = () => {
+    if (isAllSpecies) return;
+    const next = !pinToDashboard;
+    setPinToDashboard(next);
+    const ok = saveMemoPinPreference(speciesProfile.name, next);
+    if (!ok) {
+      setTemplateNotice(
+        next
+          ? 'Pinned for this session only — device storage is full or blocked.'
+          : 'Unpinned for this session only — device storage is full or blocked.'
+      );
+    } else {
+      setTemplateNotice(
+        next
+          ? `Pinned ${speciesProfile.name} memo excerpt to Dashboard.`
+          : `Unpinned ${speciesProfile.name} memo excerpt from Dashboard.`
+      );
+    }
+  };
+
   const handleClearMemo = () => {
     setDraft('');
     lastSavedRef.current = '';
@@ -256,6 +343,11 @@ export function SpeciesMemoScreen({
   };
 
   const hasUnsavedChanges = draft !== lastSavedRef.current;
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges]);
   const blocks = parseMemoBlocks(draft);
   const todayLabel = formatReadableDate(todayDateIso());
 
@@ -276,9 +368,9 @@ export function SpeciesMemoScreen({
               id="page-title"
               className="font-display text-2xl sm:text-3xl font-semibold tracking-tight"
             >
-              {targetName} Memo Pad
+              Memo Pad
             </h1>
-            <p className="text-xs text-[var(--workspace-muted)]">
+            <p className={SHARED_CLASS_4}>
               {isAllSpecies
                 ? 'Permanent local scratch pad shared across every species on this device. Saved automatically on this device.'
                 : `Permanent local scratch pad for ${speciesProfile.name.toLowerCase()} notes, feed ratios, show reminders, and quick checklists. Saved automatically on this device.`}
@@ -289,7 +381,7 @@ export function SpeciesMemoScreen({
             <div className="flex items-center gap-2">
               <label
                 htmlFor="memo-pad-scope"
-                className="text-xs text-[var(--workspace-muted)]"
+                className={SHARED_CLASS_4}
               >
                 Memo pad:
               </label>
@@ -308,13 +400,13 @@ export function SpeciesMemoScreen({
                     {sp.name}
                   </option>
                 ))}
-                <option value={ALL_SPECIES_MEMO_OPTION}>All species</option>
+                <option value={ALL_SPECIES_MEMO_OPTION}>All Species</option>
               </select>
             </div>
             <div
               role="group"
               aria-label="Memo view mode"
-              className="flex items-center p-0.5 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)]"
+              className="flex items-center gap-2 p-0.5 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)]"
             >
               <button
                 type="button"
@@ -322,8 +414,8 @@ export function SpeciesMemoScreen({
                 onClick={() => setViewMode('edit')}
                 className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
                   viewMode === 'edit'
-                    ? 'bg-[var(--workspace-accent-fill)] text-[var(--workspace-accent-on-fill)]'
-                    : 'text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]'
+                    ? SHARED_CLASS_2
+                    : SHARED_CLASS_3
                 }`}
               >
                 <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
@@ -335,8 +427,8 @@ export function SpeciesMemoScreen({
                 onClick={() => setViewMode('preview')}
                 className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
                   viewMode === 'preview'
-                    ? 'bg-[var(--workspace-accent-fill)] text-[var(--workspace-accent-on-fill)]'
-                    : 'text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]'
+                    ? SHARED_CLASS_2
+                    : SHARED_CLASS_3
                 }`}
               >
                 <Eye className="w-3.5 h-3.5" aria-hidden="true" />
@@ -413,7 +505,7 @@ export function SpeciesMemoScreen({
                 onClick={() => handleFormat({ type: 'heading' })}
                 title="Heading (## )"
                 aria-label="Heading"
-                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[var(--workspace-border)] bg-[var(--workspace-surface)] hover:bg-[var(--workspace-subtle)] text-xs font-medium inline-flex items-center gap-1"
+                className={SHARED_CLASS_1}
               >
                 <Heading2 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">Heading</span>
@@ -423,7 +515,7 @@ export function SpeciesMemoScreen({
                 onClick={() => handleFormat({ type: 'bullet' })}
                 title="Bullet list (- )"
                 aria-label="Bullet List"
-                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[var(--workspace-border)] bg-[var(--workspace-surface)] hover:bg-[var(--workspace-subtle)] text-xs font-medium inline-flex items-center gap-1"
+                className={SHARED_CLASS_1}
               >
                 <List className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">List</span>
@@ -433,7 +525,7 @@ export function SpeciesMemoScreen({
                 onClick={() => handleFormat({ type: 'checklist' })}
                 title="Checklist item (- [ ] )"
                 aria-label="Checklist Item"
-                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[var(--workspace-border)] bg-[var(--workspace-surface)] hover:bg-[var(--workspace-subtle)] text-xs font-medium inline-flex items-center gap-1"
+                className={SHARED_CLASS_1}
               >
                 <CheckSquare className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">Checklist</span>
@@ -443,7 +535,7 @@ export function SpeciesMemoScreen({
                 onClick={() => handleFormat({ type: 'date', dateLabel: todayLabel })}
                 title="Insert today's date stamp"
                 aria-label="Insert Date"
-                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[var(--workspace-border)] bg-[var(--workspace-surface)] hover:bg-[var(--workspace-subtle)] text-xs font-medium inline-flex items-center gap-1"
+                className={SHARED_CLASS_1}
               >
                 <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">Date</span>
@@ -462,12 +554,84 @@ export function SpeciesMemoScreen({
                 <Smile className="w-3.5 h-3.5" aria-hidden="true" />
                 Emoji
               </button>
+
+              <div ref={templateMenuWrapRef} className="relative">
+                <button
+                  ref={templateButtonRef}
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={templateMenuOpen}
+                  onClick={() => setTemplateMenuOpen((v) => !v)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && templateMenuOpen) {
+                      event.preventDefault();
+                      setTemplateMenuOpen(false);
+                      templateButtonRef.current?.focus();
+                    }
+                  }}
+                  className="min-h-11 min-w-11 px-3 py-1.5 rounded-lg border border-[var(--workspace-border)] bg-[var(--workspace-surface)] hover:bg-[var(--workspace-subtle)] text-xs font-semibold inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)]"
+                >
+                  <FilePlus2 className="w-4 h-4 text-[var(--workspace-sage)]" aria-hidden="true" />
+                  <span>Insert Template</span>
+                </button>
+                {templateMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Insert starter memo template"
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setTemplateMenuOpen(false);
+                        templateButtonRef.current?.focus();
+                      }
+                    }}
+                    className="absolute left-0 mt-1.5 z-20 w-60 max-w-[calc(100vw-3rem)] rounded-xl border border-[var(--workspace-border)] bg-[var(--workspace-surface)] shadow-lg p-1.5 space-y-1"
+                  >
+                    {MEMO_STARTER_TEMPLATES.map((template) => (
+                      <button
+                        key={template.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleInsertTemplate(template)}
+                        className="w-full min-h-11 px-3 py-2 rounded-lg text-left text-sm font-medium text-[var(--workspace-ink)] hover:bg-[var(--workspace-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)]"
+                      >
+                        {template.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {!isAllSpecies && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pinToDashboard}
+                  onClick={handleTogglePin}
+                  className={`min-h-11 min-w-11 px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--workspace-sage)] ${
+                    pinToDashboard
+                      ? 'border-[var(--workspace-sage)] bg-[var(--workspace-sage-tint)] text-[var(--workspace-ink)]'
+                      : 'border-[var(--workspace-border)] bg-[var(--workspace-surface)] text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)] hover:bg-[var(--workspace-subtle)]'
+                  }`}
+                >
+                  <Pin className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Pin excerpt to Dashboard</span>
+                </button>
+              )}
             </div>
 
             {draft.length > 0 && !confirmClear && (
               <button
+                autoFocus={wasConfirmClearRef.current}
                 type="button"
-                onClick={() => setConfirmClear(true)}
+                onFocus={() => {
+                  if (wasConfirmClearRef.current) wasConfirmClearRef.current = false;
+                }}
+                onClick={() => {
+                  wasConfirmClearRef.current = true;
+                  setConfirmClear(true);
+                }}
                 className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[var(--workspace-border)] text-xs text-[var(--workspace-muted)] hover:text-[var(--workspace-danger)] hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -475,6 +639,16 @@ export function SpeciesMemoScreen({
               </button>
             )}
           </div>
+
+          {templateNotice && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="px-3 py-2 rounded-lg border border-[var(--workspace-sage)]/50 bg-[var(--workspace-sage-tint)] text-xs font-medium text-[var(--workspace-ink)]"
+            >
+              {templateNotice}
+            </div>
+          )}
 
           {showEmojiBar && (
             <div
@@ -500,7 +674,15 @@ export function SpeciesMemoScreen({
           )}
 
           {confirmClear && (
-            <div className="p-2.5 rounded-xl bg-[var(--workspace-surface)] border border-[var(--workspace-danger)]/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                setConfirmClear(false);
+              }}
+              className="p-2.5 rounded-xl bg-[var(--workspace-surface)] border border-[var(--workspace-danger)]/60 flex flex-wrap items-center justify-between gap-2 text-xs"
+            >
               <span className="text-[var(--workspace-ink)] font-medium">
                 Clear all entries in the {targetName} Memo Pad?
               </span>
@@ -513,6 +695,7 @@ export function SpeciesMemoScreen({
                   Confirm Clear
                 </button>
                 <button
+                  autoFocus
                   type="button"
                   onClick={() => setConfirmClear(false)}
                   className="min-h-[30px] px-2.5 py-1 rounded-lg border border-[var(--workspace-border)]"
@@ -535,13 +718,18 @@ export function SpeciesMemoScreen({
               ref={textareaRef}
               value={draft}
               onChange={handleDraftChange}
-              onKeyDown={handleKeyDown}
+              onKeyDown={handleMemoKeyDown}
               onBlur={() => flushSaveNow(true)}
               rows={14}
               maxLength={MAX_SPECIES_MEMO_CHARS}
               placeholder={`Write permanent ${isAllSpecies ? 'notes for all species' : `${speciesProfile.name.toLowerCase()} scratch notes`} here...\n\nTips:\n## Section Heading\n**Bold** or *italic* text\n- Bullet item\n- [ ] Checklist item\nType any emoji from your keyboard or tap the bar above.`}
               className="w-full min-h-[320px] p-3.5 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] focus:outline-none focus:ring-2 focus:ring-[var(--workspace-sage)] text-sm leading-relaxed resize-y"
             />
+            {draft.length === 0 && (
+              <p className={SHARED_CLASS_4}>
+                Nothing written in {targetName} Memo Pad yet. Start typing to add an entry.
+              </p>
+            )}
           </div>
         ) : (
           <div className="p-4 sm:p-6 min-h-[340px]">
@@ -617,37 +805,11 @@ export function SpeciesMemoScreen({
           </span>
           <span>
             {persistedUpdatedAt
-              ? `Last saved ${formatReadableDate(persistedUpdatedAt.slice(0, 10))}`
+              ? `Last saved ${formatReadableDate(localDayIso(persistedUpdatedAt))}`
               : 'Stored locally on device'}
           </span>
         </div>
       </section>
-
-      <aside className="rounded-xl border border-[var(--workspace-border)] bg-[var(--workspace-surface)]/70 px-4 py-2.5 flex items-start gap-2.5 text-xs text-[var(--workspace-muted)]">
-        <Info className="w-4 h-4 shrink-0 mt-0.5 text-[var(--workspace-muted)]" aria-hidden="true" />
-        <p className="leading-relaxed line-clamp-2">
-                      Memo Pad entries are saved on this device. Keep your own backup copy
-          {onOpenBackupHub ? (
-            <>
-              {': '}
-              <button
-                type="button"
-                onClick={() => {
-                  flushSaveNow(true);
-                  onOpenBackupHub();
-                }}
-                className="font-semibold text-[var(--workspace-sage)] underline underline-offset-2 hover:opacity-80"
-              >
-                Open Import/Export
-              </button>
-              .
-            </>
-          ) : (
-            '.'
-          )}
-        </p>
-      </aside>
-
     </div>
   );
 }

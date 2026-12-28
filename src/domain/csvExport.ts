@@ -26,6 +26,12 @@ import {
 import { formatGenotypeArray } from './geneticsEngine';
 import { buildSpeciesHerdMap } from './pedigreeCalculator';
 import { formatGrandChampionNumber } from './grandChampionLabel';
+import {
+  CUSTOM_FIELD_CSV_PREFIX,
+  customFieldCsvColumnName,
+  formatCustomFieldValue,
+  type CustomFieldDefinition,
+} from './customSpeciesFields';
 import { slugifySegment } from '@engine/primitives/sanitization';
 import { CSV_UTF8_BOM, escapeCsvCell } from '@engine/codecs/textFormats';
 import {
@@ -141,23 +147,51 @@ export const HERD_ROSTER_CSV_HEADERS = [
   'Death_Cause',
 ] as const;
 
-/**
- * True when the header row is the app's own herd-roster export, in any column order.
- * Used only by the preview UI to recognise its own file; column matching still uses the mapper.
- */
-export function isHerdRosterCsvHeaders(headers: readonly string[]): boolean {
-  if (headers.length !== HERD_ROSTER_CSV_HEADERS.length) return false;
-  const expected = new Set<string>(HERD_ROSTER_CSV_HEADERS);
-  const seen = new Set(headers);
-  return seen.size === expected.size && [...seen].every((header) => expected.has(header));
+function isCustomFieldCsvHeader(header: string): boolean {
+  return (
+    header.startsWith(CUSTOM_FIELD_CSV_PREFIX) &&
+    header.length > CUSTOM_FIELD_CSV_PREFIX.length
+  );
 }
 
 /**
- * True when raw CSV text has the app's own herd-roster header row, so the 2A native roster door
- * can refuse another product's spreadsheet before it opens the 2B mapping review.
+ * True when the header row is the app's own herd-roster export, in any column order (including
+ * optional `custom:<id>` species custom-field columns).
+ * Used only by the preview UI to recognize its own file; column matching still uses the mapper.
+ */
+export function isHerdRosterCsvHeaders(headers: readonly string[]): boolean {
+  if (headers.length < HERD_ROSTER_CSV_HEADERS.length) return false;
+  const expected = new Set<string>(HERD_ROSTER_CSV_HEADERS);
+  const seen = new Set(headers);
+  if (seen.size !== headers.length) return false;
+  for (const required of expected) {
+    if (!seen.has(required)) return false;
+  }
+  for (const header of seen) {
+    if (!expected.has(header) && !isCustomFieldCsvHeader(header)) return false;
+  }
+  return true;
+}
+
+/**
+ * True when raw CSV text has the app's own herd-roster header row (with optional UTF-8 BOM and
+ * trailing `custom:<id>` columns), so the 2A native roster door can refuse another product's
+ * spreadsheet before it opens the 2B mapping review.
  */
 export function isHerdRosterCsvText(rawText: string): boolean {
-  return rawText.split('\n')[0].trim() === HERD_ROSTER_CSV_HEADERS.join(',');
+  const firstLine = rawText.replace(/^\uFEFF/, '').split('\n')[0].replace(/\r$/, '').trim();
+  const cols = firstLine.split(',');
+  if (cols.length < HERD_ROSTER_CSV_HEADERS.length) return false;
+  for (let i = 0; i < HERD_ROSTER_CSV_HEADERS.length; i += 1) {
+    if (cols[i] !== HERD_ROSTER_CSV_HEADERS[i]) return false;
+  }
+  const extraSeen = new Set<string>();
+  for (let i = HERD_ROSTER_CSV_HEADERS.length; i < cols.length; i += 1) {
+    const col = cols[i];
+    if (!isCustomFieldCsvHeader(col) || extraSeen.has(col)) return false;
+    extraSeen.add(col);
+  }
+  return true;
 }
 
 /**
@@ -199,7 +233,24 @@ export function exportAnimalsCsv(
     photosByAnimal.set(p.animalId, arr);
   }
 
-  const headers = HERD_ROSTER_CSV_HEADERS;
+  // Collect custom field definitions for the exported species; 0-field species emit zero extra columns.
+  const customFieldDefs: CustomFieldDefinition[] = [];
+  const seenCustomFieldIds = new Set<string>();
+  const profilesForCustomColumns = filterSpecies
+    ? speciesProfiles.filter((sp) => isSameSpecies(sp.name, filterSpecies))
+    : speciesProfiles;
+  for (const sp of profilesForCustomColumns) {
+    for (const def of sp.customFields ?? []) {
+      if (!def.id || seenCustomFieldIds.has(def.id)) continue;
+      seenCustomFieldIds.add(def.id);
+      customFieldDefs.push(def);
+    }
+  }
+
+  const headers = [
+    ...HERD_ROSTER_CSV_HEADERS,
+    ...customFieldDefs.map((def) => customFieldCsvColumnName(def.id)),
+  ];
 
   const herdMapsBySpecies = new Map<string, Map<string, Animal>>();
   const getHerdMap = (speciesName: string): Map<string, Animal> => {
@@ -212,7 +263,7 @@ export function exportAnimalsCsv(
     return map;
   };
 
-  const lines = [headers.join(',')];
+  const lines = [headers.map(escapeCsvCell).join(',')];
   for (const a of rows) {
     const sp = resolveSpeciesProfile(a.species, speciesProfiles);
     const aPhotos = photosByAnimal.get(a.id) || [];
@@ -274,6 +325,7 @@ export function exportAnimalsCsv(
       a.buyerName || '',
       a.deceasedDateIso || '',
       a.deathCause || '',
+      ...customFieldDefs.map((def) => formatCustomFieldValue(def, a.customFields?.[def.id])),
     ];
     lines.push(cells.map(escapeCsvCell).join(','));
   }

@@ -9,12 +9,17 @@
  * stays in the screen's bindings hook, and this panel takes a `Pick<BreedingBindings, …>` slice.
  */
 
+import { useRef } from 'react';
 import { FileText, Loader2, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { ConfirmDeletePrompt } from '../ConfirmDeletePrompt';
 import { ModuleOwned } from '../ModuleOwned';
 import { listBreedingLitterKits } from '../../domain/animalConflicts';
 import { litterKitCount, litterKitCountMessage } from '../../domain/litterKitCount';
 import { formatPairingLabel } from '../../domain/pairingLabel';
+import {
+  canRebreedRow,
+  type RebreedPairRequest,
+} from '../../domain/rebreedPrefill';
 import {
   BREEDING_STATUSES,
   BreedingStatus,
@@ -25,12 +30,25 @@ import {
 
 import type { BreedingBindings } from './useBreedingBindings';
 
+const SAGE_ICON = 'w-3.5 h-3.5 text-[var(--workspace-sage)]';
+const MUTED_BODY = 'text-sm text-[var(--workspace-muted)]';
+const SPIN_ICON = 'w-3.5 h-3.5 animate-spin';
+
+export function keeperBreedingStatus(
+  status: BreedingStatus,
+  speciesProfile: Parameters<typeof formatBreedingStatusForSpecies>[1]
+): string {
+  if (status === 'Palpated Positive') return 'Pregnancy check confirmed';
+  if (status === 'Missed') return 'Missed or slipped';
+  return formatBreedingStatusForSpecies(status, speciesProfile);
+}
+
 const sageButton =
   'min-h-[44px] px-3.5 py-2 rounded-lg border border-[var(--workspace-sage)] bg-[var(--workspace-surface)] text-xs font-semibold text-[var(--workspace-ink)] hover:brightness-95 whitespace-nowrap';
 const sageBanner =
   'flex flex-wrap items-center gap-2 rounded-lg border border-[var(--workspace-sage)]/50 bg-[var(--workspace-sage-tint)] px-3 py-2 text-xs text-[var(--workspace-ink)]';
 
-export type BreedingLedgerSectionProps = Pick<
+type BreedingLedgerSectionProps = Pick<
   BreedingBindings,
   | 'addWeanedKitsToHerd'
   | 'animals'
@@ -59,15 +77,19 @@ export type BreedingLedgerSectionProps = Pick<
   | 'weanedKitBusyId'
   | 'weanedKitsResultByBreedingId'
   | 'windowedBreedings'
-> & { onGoToHerd?: () => void };
+> & {
+  onGoToHerd?: () => void;
+  onRebreedPair?: (pairing: RebreedPairRequest) => void;
+};
 
 export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
-  const { addWeanedKitsToHerd, animals, bredDateIso, breedingVirtual, breedings, filteredBreedings, kindlingKitsResultByBreedingId, ledgerQuery, ledgerStatusFilter, notes, onDeleteBreeding, onGoToHerd, onRecalculatePostBirthTasks, openOutcomeModal, pendingDeleteBreedingId, recalcTasksLock, resolvedCurrency, serviceFeeDirection, setBreedingCertPreview, setLedgerQuery, setLedgerStatusFilter, setPendingDeleteBreedingId, speciesProfile, stalePostBirthByBreedingId, status, weanedKitBusyId, weanedKitsResultByBreedingId, windowedBreedings } = props;
+  const { addWeanedKitsToHerd, animals, breedingVirtual, breedings, filteredBreedings, kindlingKitsResultByBreedingId, ledgerQuery, ledgerStatusFilter, onDeleteBreeding, onGoToHerd, onRebreedPair, onRecalculatePostBirthTasks, openOutcomeModal, pendingDeleteBreedingId, recalcTasksLock, resolvedCurrency, setBreedingCertPreview, setLedgerQuery, setLedgerStatusFilter, setPendingDeleteBreedingId, speciesProfile, stalePostBirthByBreedingId, weanedKitBusyId, weanedKitsResultByBreedingId, windowedBreedings } = props;
+  const returnFocusBreedingIdRef = useRef<string | null>(null);
   return (
     <>
     {/* Species Breeding & Litter History Ledger */}
     <section className="bg-[var(--workspace-surface)] border border-[var(--workspace-border)] rounded-2xl p-6 space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-wrap flex-col sm:flex-row sm:items-center justify-between gap-3">
         <h2 className="font-display text-lg font-semibold">
           {speciesProfile.name} Breeding &amp; {speciesProfile.birthEventLabel} Ledger (
           {filteredBreedings.length}
@@ -75,7 +97,7 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
         </h2>
         {breedings.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 sm:w-56">
+            <div className="relative flex-1 basis-full sm:w-56">
               <Search
                 className="w-3.5 h-3.5 text-[var(--workspace-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
@@ -84,16 +106,16 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
                 type="text"
                 value={ledgerQuery}
                 onChange={(e) => setLedgerQuery(e.target.value)}
-                placeholder="Search parent, date, notes..."
+                placeholder="Search..."
                 aria-label="Filter breeding ledger"
-                className="w-full min-h-[38px] pl-8 pr-8 py-1.5 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
+                className="w-full min-h-[44px] pl-8 pr-12 py-1.5 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
               />
               {ledgerQuery && (
                 <button
                   type="button"
                   onClick={() => setLedgerQuery('')}
                   aria-label="Clear breeding search"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[28px] min-w-[28px] rounded-lg text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)] flex items-center justify-center"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] rounded-lg text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)] flex items-center justify-center"
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
@@ -103,12 +125,12 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
               aria-label="Filter breeding status"
               value={ledgerStatusFilter}
               onChange={(e) => setLedgerStatusFilter(e.target.value as 'all' | BreedingStatus)}
-              className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs font-medium"
+              className="min-h-[44px] px-2.5 py-1.5 rounded-xl bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs font-medium"
             >
               <option value="all">All Statuses</option>
               {BREEDING_STATUSES.map((st) => (
                 <option key={st} value={st}>
-                  {formatBreedingStatusForSpecies(st, speciesProfile)}
+                  {keeperBreedingStatus(st, speciesProfile)}
                 </option>
               ))}
             </select>
@@ -117,14 +139,14 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
       </div>
 
       {breedings.length === 0 ? (
-        <p className="text-sm text-[var(--workspace-muted)]">
-          No {speciesProfile.name.toLowerCase()} pairings recorded yet. Use the pairing logger above
-          to log the first pairing.
+        <p className={MUTED_BODY}>
+          No {speciesProfile.name.toLowerCase()} breeding records yet. Use the pairing logger above
+          to log the first one.
         </p>
       ) : filteredBreedings.length === 0 ? (
         <div className="py-6 text-center space-y-2">
-          <p className="text-sm text-[var(--workspace-muted)]">
-            No {speciesProfile.name.toLowerCase()} pairings matched your filter.
+          <p className={MUTED_BODY}>
+            {`No ${speciesProfile.name.toLowerCase()} breeding records matched your filter. Reset the filter or change the search to see your records.`}
           </p>
           <button
             type="button"
@@ -132,7 +154,7 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
               setLedgerQuery('');
               setLedgerStatusFilter('all');
             }}
-            className="min-h-[36px] px-3 py-1 rounded-lg border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)]"
+            className="min-h-[44px] px-3 py-1 rounded-lg border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)]"
           >
             Reset Ledger Filter
           </button>
@@ -182,7 +204,7 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
                       <div className="text-sm font-semibold">
                         {formatPairingLabel(b.damName, b.sireName)}{' '}
                         <span className="text-xs font-normal text-[var(--workspace-muted)]">
-                          · {formatBreedingStatusForSpecies(b.status, speciesProfile)} · Inbreeding (COI){' '}
+                          · {keeperBreedingStatus(b.status, speciesProfile)} · Inbreeding (COI){' '}
                           {b.projectedCoiPercent.toFixed(2)}%
                         </span>
                       </div>
@@ -201,7 +223,8 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
                         {b.actualBirthDateIso
                           ? ` · ${speciesProfile.birthEventLabel}: ${formatReadableDate(b.actualBirthDateIso)}`
                           : ''}
-                        {b.liveCount > 0 ||
+                        {Boolean(b.actualBirthDateIso) ||
+                        b.liveCount > 0 ||
                         b.stillbornCount > 0 ||
                         b.weanedCount > 0 ||
                         Boolean(b.weanedDateIso)
@@ -243,7 +266,7 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
                         </div>
                       )}
                       {litterCount.needsAnswer && (
-                        <p role="alert" className="text-xs font-semibold text-[var(--workspace-terracotta)]">
+                        <p role="status" className="text-xs font-semibold text-[var(--workspace-terracotta)]">
                           {litterKitCountMessage(litterCount, speciesProfile.offspringLabel.toLowerCase() || 'kit')}
                         </p>
                       )}
@@ -267,7 +290,7 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
                               className="min-h-[44px] max-w-full px-3.5 py-2 rounded-lg bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
                             >
                               {weanedKitBusyId === b.id && (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                                <Loader2 className={SPIN_ICON} aria-hidden="true" />
                               )}
                               Add weaned kits to the herd
                             </button>
@@ -296,7 +319,7 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 max-w-full">
+                    <div className="flex flex-wrap items-center gap-3 max-w-full">
                       {onRecalculatePostBirthTasks &&
                         (stalePostBirthByBreedingId.get(b.id) ?? 0) > 0 && (
                           <button
@@ -307,12 +330,12 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
                                 onRecalculatePostBirthTasks(b.id)
                               )
                             }
-                            className="min-h-[44px] sm:min-h-[38px] max-w-full px-3 py-1.5 rounded-lg border border-[var(--workspace-sage)] bg-[var(--workspace-sage-tint)] text-xs font-semibold text-[var(--workspace-ink)] hover:brightness-95 inline-flex items-center gap-1.5 disabled:opacity-55"
+                            className="min-h-[44px] max-w-full px-3 py-1.5 rounded-lg border border-[var(--workspace-sage)] bg-[var(--workspace-sage-tint)] text-xs font-semibold text-[var(--workspace-ink)] hover:brightness-95 inline-flex items-center gap-1.5 disabled:opacity-55"
                           >
                             {recalcTasksLock.isKeyLocked(b.id) ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                              <Loader2 className={SPIN_ICON} aria-hidden="true" />
                             ) : (
-                              <RefreshCw className="w-3.5 h-3.5 text-[var(--workspace-sage)]" aria-hidden="true" />
+                              <RefreshCw className={SAGE_ICON} aria-hidden="true" />
                             )}
                             Shift {stalePostBirthByBreedingId.get(b.id)} Post-Birth Task
                             {stalePostBirthByBreedingId.get(b.id) === 1 ? '' : 's'}
@@ -320,39 +343,67 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
                         )}
                       <button
                         type="button"
+                        aria-label={`Record births / counts for ${b.damName} and ${b.sireName}, bred ${formatReadableDate(b.bredDateIso)}`}
                         onClick={() => openOutcomeModal(b)}
-                        className="min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 rounded-lg border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] whitespace-nowrap"
+                        className="min-h-[44px] px-3.5 py-1.5 rounded-lg border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] whitespace-nowrap"
                       >
-                        Log {speciesProfile.birthEventLabel} / Counts
+                        Record births / counts
                       </button>
                       <button
                         type="button"
                         onClick={() =>
                           setBreedingCertPreview({ breeding: b, customNotes: '' })
                         }
-                        title="Generate printable Breeding Certificate"
-                        className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-lg border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap"
+                        title="Generate printable breeding certificate"
+                        className="min-h-[44px] px-3 py-1.5 rounded-lg border border-[var(--workspace-border)] text-xs font-medium hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
-                        <FileText className="w-3.5 h-3.5 text-[var(--workspace-sage)]" aria-hidden="true" />
-                        Breeding Cert
+                        <FileText className={SAGE_ICON} aria-hidden="true" />
+                        Breeding Certificate
                       </button>
+                      {onRebreedPair && canRebreedRow(b.status) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRebreedPair({
+                              sireId: b.sireId,
+                              damId: b.damId,
+                              sireName: b.sireName,
+                              damName: b.damName,
+                            })
+                          }
+                          aria-label={`Rebreed ${b.damName} and ${b.sireName}`}
+                          className="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg border border-[var(--workspace-sage)] bg-[var(--workspace-sage-tint)] text-xs font-semibold text-[var(--workspace-ink)] hover:brightness-95 whitespace-nowrap"
+                        >
+                          Rebreed
+                        </button>
+                      )}
                       {pendingDeleteBreedingId === b.id ? (
                         <ConfirmDeletePrompt
                           message={`Delete the pairing of ${b.damName} and ${b.sireName} bred ${formatReadableDate(b.bredDateIso)}? Its linked post-birth tasks are removed too. This cannot be undone.`}
                           onConfirm={() => {
                             if (pendingDeleteBreedingId !== b.id) return;
+                            returnFocusBreedingIdRef.current = null;
                             setPendingDeleteBreedingId(null);
                             onDeleteBreeding(b.id);
                           }}
-                          onCancel={() => setPendingDeleteBreedingId(null)}
+                          onCancel={() => {
+                            returnFocusBreedingIdRef.current = b.id;
+                            setPendingDeleteBreedingId(null);
+                          }}
                         />
                       ) : (
                         <button
+                          autoFocus={returnFocusBreedingIdRef.current === b.id}
                           type="button"
+                          onFocus={() => {
+                            if (returnFocusBreedingIdRef.current === b.id) {
+                              returnFocusBreedingIdRef.current = null;
+                            }
+                          }}
                           onClick={() => setPendingDeleteBreedingId(b.id)}
-                          aria-label="Delete breeding record"
+                          aria-label={`Delete breeding record for ${b.damName} and ${b.sireName}, bred ${formatReadableDate(b.bredDateIso)}`}
                           title="Delete breeding record"
-                          className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] px-2 rounded-lg flex items-center justify-center text-[var(--workspace-muted)] hover:text-[var(--workspace-danger)] hover:bg-[var(--workspace-subtle)]"
+                          className="min-h-[44px] min-w-[44px] px-2 rounded-lg flex items-center justify-center text-[var(--workspace-muted)] hover:text-[var(--workspace-danger)] hover:bg-[var(--workspace-subtle)]"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -373,13 +424,13 @@ export function BreedingLedgerSection(props: BreedingLedgerSectionProps) {
             <div className="pt-2 border-t border-[var(--workspace-border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--workspace-muted)]">
               <span className="font-mono tabular-nums">
                 Showing {breedingVirtual.windowRange.startIndex + 1}–
-                {breedingVirtual.windowRange.endIndex + 1} of {filteredBreedings.length} pairings
+                {breedingVirtual.windowRange.endIndex + 1} of {filteredBreedings.length} breeding records
               </span>
               {breedingVirtual.windowRange.startIndex > 0 && (
                 <button
                   type="button"
                   onClick={breedingVirtual.scrollToTop}
-                  className="min-h-[36px] px-3 py-1 rounded-lg border border-[var(--workspace-border)] bg-[var(--workspace-canvas)] text-xs font-medium hover:bg-[var(--workspace-subtle)]"
+                  className="min-h-[44px] px-3 py-1 rounded-lg border border-[var(--workspace-border)] bg-[var(--workspace-canvas)] text-xs font-medium hover:bg-[var(--workspace-subtle)]"
                 >
                   Back to Top
                 </button>

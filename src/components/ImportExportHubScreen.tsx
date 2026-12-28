@@ -18,10 +18,6 @@
  *    for future external platform schemas.
  */
 
-import {
-  Calendar,
-  Settings,
-} from 'lucide-react';
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { PreRestoreArchiveInspection } from '../domain/archiveInspector';
 import {
@@ -60,7 +56,7 @@ const SyncConflictHarnessPanel = lazy(() =>
 import { supportsDirectoryPicker } from '../app/ports/localSyncChannels';
 import { usePlatformBridge } from '@app/PlatformBridgeContext';
 import { supportsPassphraseCrypto } from '../app/ports/passphraseCrypto';
-import { useAsyncKeyedLock, useAsyncSubmitLock } from '../utils/useAsyncSubmitLock';
+import { useAsyncKeyedLock, useAsyncSubmitLock } from '@utils/useAsyncSubmitLock';
 import { ExportersSection } from './importExport/ExportersSection';
 import { useSyncConflictSlice } from '../hooks/workspaceStore/syncConflictSlice';
 import { useSyncStateSlice } from '../hooks/workspaceStore/syncStateSlice';
@@ -79,7 +75,7 @@ import { buildCalendarImportBreedingWriter } from './calendarImportWrite';
 import type { WorkspaceStore } from '../hooks/workspaceStore/storeFacades';
 import { normalizeCalendarImportSettings } from '../domain/calendarImportSettings';
 import { isHerdRosterCsvText } from '../domain/csvExport';
-import { readBlobAsText } from '../utils/es2018Shims';
+import { readBlobAsText } from '@utils/es2018Shims';
 import { SampleDataNudges } from './SampleDataNudges';
 
 /** Shared lock key for the bulk conflict-resolve buttons (never a real conflict id). */
@@ -89,7 +85,7 @@ const BULK_RESOLVE_LOCK_KEY = '__bulk_conflict_resolve__';
  * The module that owns each external exporter. One module per logical format family, so hiding a
  * half-finished format drops only its card instead of the whole document group.
  */
-export const EXPORTER_MODULE_IDS: Readonly<Record<string, string>> = Object.freeze({
+const EXPORTER_MODULE_IDS: Readonly<Record<string, string>> = Object.freeze({
   'clean-csv': 'csv-exporter',
   'registry-worksheet-csv': 'csv-exporter',
   'kindling-records-csv': 'csv-exporter',
@@ -97,6 +93,7 @@ export const EXPORTER_MODULE_IDS: Readonly<Record<string, string>> = Object.free
   'handover-pack': 'csv-exporter',
   'single-animal-transfer-file': 'csv-exporter',
   'herdboss-transfer-bundle': 'herdboss',
+  'evans-xml': 'evans',
   'formal-pedigree-htm': 'pedigree-print',
   'shareable-pedigree-card': 'pedigree-cards',
   'breeder-showcase-html': 'pedigree-cards',
@@ -108,11 +105,14 @@ export const EXPORTER_MODULE_IDS: Readonly<Record<string, string>> = Object.free
 /**
  * Registered external importers, in the order the panel offers them. HerdBoss imports and exports
  * the same transfer tables, so both directions sit behind its one module; the spreadsheet/JSON
- * importer ships separately so it can be hidden on its own.
+ * importer ships separately so it can be hidden on its own. The Evans XML export sits behind its
+ * own hidden module (`evans`): the picker offers it only while that module is on, so the keeper
+ * build shows the entry to nobody until a real Evans XML export proves the import.
  */
 const IMPORTER_MODULE_FLAGS: ReadonlyArray<{ importerId: string; moduleId: string }> = Object.freeze([
   { importerId: 'herdboss', moduleId: 'herdboss' },
   { importerId: 'universal-pedigree', moduleId: 'csv-importer' },
+  { importerId: 'evans-xml', moduleId: 'evans' },
 ]);
 
 export type ImportExportHubSection = 'all' | 'sync' | 'backup' | 'imports' | 'exporters';
@@ -136,6 +136,13 @@ interface ImportExportHubScreenProps {
     optimizedPhotos?: AnimalPhoto[],
     conflictSelections?: ConflictSelectionMap
   ) => Promise<PlatformImportApplySummary | void>;
+  onRollbackImportBatch?: (batchId: string) => Promise<{
+    ok: boolean;
+    removedCount: number;
+    keptBecauseReferenced: Array<{ id: string; name: string; reason: string }>;
+    alreadyUndone?: boolean;
+    error?: string;
+  }>;
   /** Resolves with the import summary lines, when the import produced them. */
   onImportJson: (jsonText: string, mode: 'merge' | 'replace') => Promise<string[] | undefined>;
   onImportBackupArchive: (
@@ -144,7 +151,7 @@ interface ImportExportHubScreenProps {
     mode: 'merge' | 'replace'
   ) => Promise<string[] | undefined>;
   onImportDeltaOperations: (ops: SyncOperation[]) => Promise<void>;
-  onBuildLocalDeltaJson: () => { filename: string; content: string };
+  onBuildLocalDeltaJson: () => { filename: string; content: string; markExported?: () => void };
   onExportSqliteBytes: () => Promise<Uint8Array | null>;
   onInspectSqliteRestoreBytes?: (
     bytes: Uint8Array,
@@ -177,6 +184,10 @@ interface ImportExportHubScreenProps {
   deleteCalendarTask?: WorkspaceStore['deleteTask'] | undefined;
   /** The store's batch task delete, so a long clear runs in one write. */
   deleteCalendarTasks?: WorkspaceStore['deleteTasks'] | undefined;
+  /** The store's task save, for the Tidy step's four-month reminder chore. */
+  saveTask?: WorkspaceStore['saveTask'] | undefined;
+  /** The store's batch task delete, for the Tidy step's old finished chores. */
+  deleteTasks?: WorkspaceStore['deleteTasks'] | undefined;
 }
 
 export function ImportExportHubScreen({
@@ -191,6 +202,7 @@ export function ImportExportHubScreen({
   recordBackupExport,
   onUpdateSettings,
   onApplyPlatformImport,
+  onRollbackImportBatch,
   onImportJson,
   onImportBackupArchive,
   onImportDeltaOperations,
@@ -210,6 +222,8 @@ export function ImportExportHubScreen({
   writeCalendarBreeding,
   deleteCalendarTask,
   deleteCalendarTasks,
+  saveTask,
+  deleteTasks,
 }: ImportExportHubScreenProps) {
   const {
     syncConflicts: syncConflictsProp,
@@ -269,6 +283,9 @@ export function ImportExportHubScreen({
   // System Backup state
   const [encryptBackupExport, setEncryptBackupExport] = useState(false);
   const [excludeSampleDataFromBackups, setExcludeSampleDataFromBackups] = useState(false);
+  // Binder pages are the slow, heavy part of a complete backup at herd scale,
+  // so including them is the keeper's per-backup choice (batch 11), on by default.
+  const [includeBindersInBackup, setIncludeBindersInBackup] = useState(true);
   const [backupExportPassphrase, setBackupExportPassphrase] = useState('');
   const [showBackupExportPassphrase, setShowBackupExportPassphrase] = useState(false);
   const [zipExportBusy, setZipExportBusy] = useState<
@@ -288,6 +305,14 @@ export function ImportExportHubScreen({
   // The restore's own summary. It lives here, not in the import panel, so the panel can unmount
   // without taking the keeper's words with it.
   const [restoreResultLines, setRestoreResultLines] = useState<string[] | null>(null);
+  const restoreResultRef = useRef<HTMLDivElement | null>(null);
+  // The result card sits above the panels; after a restore confirm, bring it into view so the
+  // keeper sees what was restored without scrolling back up.
+  useEffect(() => {
+    if (restoreResultLines && restoreResultLines.length > 0) {
+      restoreResultRef.current?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+    }
+  }, [restoreResultLines]);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   // Neutral, non-error status: dismissing a directory picker is a normal choice, not a failure.
@@ -323,6 +348,13 @@ export function ImportExportHubScreen({
   } | null>(null);
   const [nativeCsvSeed, setNativeCsvSeed] = useState<{ key: string; file: File } | null>(null);
   const nativeCsvSeedSeqRef = useRef(0);
+  const nativeCsvScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (nativeCsvScrollTimerRef.current !== null) clearTimeout(nativeCsvScrollTimerRef.current);
+    },
+    []
+  );
 
   // Exporters state (Section 3)
   const [exporterSpeciesScope, setExporterSpeciesScope] = useState<string>(
@@ -383,18 +415,10 @@ export function ImportExportHubScreen({
   const activeBrowserCompat =
     deviceCapability?.browserCompatibility ??
     detectCurrentBrowserCompatibility(deviceCapability?.assessment);
-  const heavyZipGate = deviceCapability
-    ? getHeavyZipExportGate(deviceCapability.assessment, activeBrowserCompat)
-    : {
-        requiresConfirmation:
-          activeDeviceTier === 1 || activeBrowserCompat.shouldConfirmHeavyZipExport,
-        title: 'Memory Caution for Older or Lower-Memory Device',
-        body:
-          activeBrowserCompat.heavyZipCautionReason ||
-          'Your device or browser may have limited memory for compressed .ZIP archives.',
-        advice:
-          'You can still try creating the .ZIP archive below. If it fails or reloads the page, please use Timestamped Backup (.JSON) instead — it safely backs up your herd using much less memory because of your older device or browser.',
-      };
+  const heavyZipGate = getHeavyZipExportGate(
+    deviceCapability?.assessment ?? { tier: activeDeviceTier },
+    activeBrowserCompat
+  );
 
   const cryptoSupported = supportsPassphraseCrypto();
   const isSqliteUnavailable =
@@ -461,7 +485,7 @@ export function ImportExportHubScreen({
     encryptBackupExport,
     excludeSampleDataFromBackups,
     heavyZipGate,
-    includeBinders: binderExportEnabled,
+    includeBinders: binderExportEnabled && includeBindersInBackup,
     pendingRestoreInspection,
     pendingRestorePassphrasePrompt,
     restoreCommitLock,
@@ -564,7 +588,7 @@ export function ImportExportHubScreen({
     }
     if (!isOwnRoster) {
       setImportError(
-        `"${file.name}" is not the app's own Herd Records Spreadsheet; other programs' spreadsheets go in section 2B below. Nothing in your records were changed.`
+        `"${file.name}" belongs in section 2B below if it is the 15-column starter template or another program's spreadsheet. Import Herd (.CSV) in 2A takes only the 41-column Herd export this app writes in 01 · System Backup. Nothing in your records was changed.`
       );
       return;
     }
@@ -574,7 +598,9 @@ export function ImportExportHubScreen({
       file,
     });
     if (typeof document !== 'undefined') {
-      setTimeout(() => {
+      if (nativeCsvScrollTimerRef.current !== null) clearTimeout(nativeCsvScrollTimerRef.current);
+      nativeCsvScrollTimerRef.current = setTimeout(() => {
+        nativeCsvScrollTimerRef.current = null;
         document
           .getElementById('external-platform-importer')
           ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
@@ -622,7 +648,7 @@ export function ImportExportHubScreen({
     exportersEnabled && (activeSection === 'all' || activeSection === 'exporters');
 
   return (
-    <div className="space-y-6">
+    <div className="import-export-screen space-y-6">
       <HubHeader
         {...{
           allPhotos,
@@ -644,7 +670,9 @@ export function ImportExportHubScreen({
           snapshot,
         }}
       />
-      <RestoreResultCard lines={restoreResultLines} />
+      <div ref={restoreResultRef}>
+        <RestoreResultCard lines={restoreResultLines} />
+      </div>
       {!excludeSampleDataFromBackups && (
         <SampleDataNudges
           snapshot={snapshot}
@@ -735,7 +763,9 @@ export function ImportExportHubScreen({
           cryptoSupported,
           encryptBackupExport,
           excludeSampleDataFromBackups,
-          binderExportEnabled,
+          binderExportEnabled: binderExportEnabled && includeBindersInBackup,
+          includeBindersInBackup,
+          setIncludeBindersInBackup,
           handleDownloadRecordsCsv,
           handleDownloadCompleteZip,
           handleDownloadDatabaseOnlyBackup,
@@ -775,6 +805,11 @@ export function ImportExportHubScreen({
           zipExportBusy,
           onDeleteRollingBackup,
           onDownloadOpfsVaultBackup,
+          snapshot,
+          activeSpeciesName,
+          onDeleteTidyTasks: deleteTasks ?? deleteCalendarTasks,
+          onSaveTidyTask: saveTask,
+          onUpdateTidySettings: onUpdateSettings,
         }}
       />
       {/* =================================================================== */}
@@ -813,10 +848,15 @@ export function ImportExportHubScreen({
           activeSpeciesName,
           deviceCapability,
           onApplyPlatformImport,
+          onRollbackImportBatch,
           onExternalImportAttempted: handleExternalImportAttempted,
           onExternalImportCommitted: handleExternalImportCommitted,
           snapshot,
           onOpenCalendarImport: () => setShowCalendarImport(true),
+          onOpenBackupSection: () => {
+            setSectionView('backup');
+            sectionPanelRef.current?.scrollIntoView?.({ block: 'start' });
+          },
         }}
       />
       {/* =================================================================== */}
@@ -869,6 +909,11 @@ export function ImportExportHubScreen({
             await onDeleteColdStoreBundle(coldKey);
           }
         }}
+        onPeekArchive={async (coldKey) => {
+          const { loadOpfsColdBundle } = await import('../app/ports/opfsStorage');
+          const loaded = await loadOpfsColdBundle(coldKey, settings);
+          return loaded?.unpacked ?? null;
+        }}
         onClose={() => setShowColdStoreModal(false)}
       />
 
@@ -881,6 +926,7 @@ export function ImportExportHubScreen({
         settings={normalizeCalendarImportSettings(snapshot.settings.calendarImport)}
         onCreateBreedings={createCalendarBreedings}
         tasks={snapshot.tasks}
+        breedings={snapshot.breedings}
         onDeleteTask={deleteCalendarTask}
         onDeleteTasks={deleteCalendarTasks}
       />

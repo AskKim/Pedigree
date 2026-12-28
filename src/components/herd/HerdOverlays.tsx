@@ -13,7 +13,7 @@
 
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { DialogShell } from '../DialogShell';
-import { lazyNamedRoute } from '../../utils/lazyRoute';
+import { lazyNamedRoute } from '@utils/lazyRoute';
 import type { ComponentProps } from 'react';
 import type {
   Animal,
@@ -30,7 +30,6 @@ import type { BreederShowcaseLayoutMode } from '../../domain/breederShowcase';
 import { generateBreederShowcaseHtml } from '../../domain/breederShowcase';
 
 type BreederShowcaseOptions = NonNullable<Parameters<typeof generateBreederShowcaseHtml>[1]>;
-import { buildBreederShowcaseFileName } from '../../domain/breederShowcase';
 import { isAppRouteEnabled } from '../../app/ModuleHider';
 import { isModulePanelOn } from '../../app/moduleHiderIds';
 import { cleanWorkspacePersonName } from '../../domain/models';
@@ -46,11 +45,18 @@ type PetBirthCertificateOptions = NonNullable<Parameters<typeof generatePetBirth
 type Setter<T> = (value: T | ((prev: T) => T)) => void;
 import { ColorGeneticsNotice } from '../ColorGeneticsNotice';
 import { HerdBatchPrintPreview } from './HerdBatchPrintPreview';
-import type { ActiveSpeciesData } from '../../hooks/workspaceStore/storeFacades';
 import type { HerdScreenStore } from '../herdScreenStoreProps';
 import { HerdLegLightbox } from './HerdLegLightbox';
 import { HerdModalSuspenseBoundary } from './HerdModalSuspenseBoundary';
-import { useAccessibleDialog } from '../../utils/useAccessibleDialog';
+import { useRef, useState } from 'react';
+import { useAccessibleDialog } from '@utils/useAccessibleDialog';
+import {
+  loadThermalLabelPreset,
+  resolveThermalPresetOptions,
+  saveThermalLabelPreset,
+  type ThermalLabelPresetId,
+} from '../../domain/syncAndExports/thermalLabelPresets';
+import { ThermalLabelPresetChips } from './ThermalLabelPresetChips';
 
 const AnimalEditorModal = lazyNamedRoute<ComponentProps<typeof import('../AnimalEditorModal')['AnimalEditorModal']>>(() => import('../AnimalEditorModal'), 'AnimalEditorModal', 'Animal Editor');
 const PrintPreviewModal = lazyNamedRoute<ComponentProps<typeof import('../PrintPreviewModal')['PrintPreviewModal']>>(() => import('../PrintPreviewModal'), 'PrintPreviewModal', 'Print Preview');
@@ -70,7 +76,7 @@ export type PreviewDocument = {
   birthCertSubject?: Animal | undefined;
 };
 
-export interface HerdOverlaysProps {
+export interface HerdOverlaysDeps {
   allAnimals: Animal[];
   animals: Animal[];
   cages: import('../../hooks/workspaceStore/storeFacades').ActiveSpeciesData['cages'];
@@ -145,91 +151,74 @@ export interface HerdOverlaysProps {
   store: HerdScreenStore;
 }
 
-export function HerdOverlays({
-  allAnimals,
-  animals,
-  cages,
-  shows,
-  careLogs,
-  woolHarvests,
-  speciesProfile,
-  primaryPhotoByAnimalId,
-  isConstrainedDevice,
-  appBaseUrl,
-  batchHydratedPhotos,
-  batchPhotoHydrating,
-  batchPrintOptions,
-  batchPrintSubjects,
-  birthCertOptions,
-  buildBreederShowcaseFileName,
-  buildShareablePedigreeCardFileName,
-  closeELegLightbox,
-  eLegLightbox,
-  eLegLightboxRef,
-  editingAnimal,
-  editingAnimalCareLogs,
-  effectiveWeightUnit,
-  familyPortraitPhotosByAnimalId,
-  finishSampleAsk,
-  generateBreederShowcaseHtml,
-  generateFormalPedigreeHtml,
-  generatePetBirthCertificateHtml,
-  generateShareablePedigreeCardHtml,
-  generateThermalCageCardHtml,
-  hydratedPedigreePhoto,
-  includeThermalCageCardQr,
-  migrationModalState,
-  onDeleteAnimal,
-  onDismissSampleBeforeAdd,
-  onMigrateAnimalsSpecies,
-  onOpenImportExportHub,
-  onSaveAnimal,
-  onUpdateSettings,
-  pedigreeDocMode,
-  pedigreeIncludePhotoOverride,
-  pedigreePrintOptions,
-  previewDoc,
-  setBatchHydratedPhotos,
-  setBatchPhotoHydrating,
-  setBatchPrintOptions,
-  setBatchPrintSubjects,
-  setBirthCertOptions,
-  setCheckedIds,
-  setFamilyPortraitPhotosByAnimalId,
-  setHydratedPedigreePhoto,
-  setIncludeThermalCageCardQr,
-  setMigrationModalState,
-  setPedigreeDocMode,
-  setPedigreeIncludePhotoOverride,
-  setPedigreePrintOptions,
-  setPreviewDoc,
-  setShowAnimalModal,
-  setShowColdStoreModal,
-  setShowcaseOptions,
-  settings,
-  showAnimalModal,
-  showColdStoreModal,
-  showSampleBeforeAdd,
-  showSpeciesSettings,
-  setShowSpeciesSettings,
-  showcaseHydratedPhotos,
-  showcaseOptions,
-  snapshot,
-  speciesProfiles,
-  speciesSampleRecordCount,
-  store,
-}: HerdOverlaysProps) {
+export type HerdOverlaysProps = HerdOverlaysDeps;
+
+export function HerdOverlays({ deps }: { deps: HerdOverlaysDeps }) {
+  const {
+    previewDoc,
+    settings,
+    showcaseOptions,
+    birthCertOptions,
+    speciesProfiles,
+    speciesProfile,
+    store,
+    setShowAnimalModal,
+    speciesSampleRecordCount,
+    onUpdateSettings,
+    allAnimals,
+    setShowcaseOptions,
+    appBaseUrl,
+    setShowSpeciesSettings,
+    setBirthCertOptions,
+    migrationModalState,
+    batchPrintSubjects,
+    snapshot,
+    setFamilyPortraitPhotosByAnimalId,
+    pedigreeIncludePhotoOverride,
+    setHydratedPedigreePhoto,
+    includeThermalCageCardQr,
+    showcaseHydratedPhotos,
+    setMigrationModalState,
+    primaryPhotoByAnimalId,
+  } = deps;
+  const { setShowColdStoreModal, onOpenImportExportHub, hydratedPedigreePhoto, pedigreePrintOptions, showSampleBeforeAdd, showColdStoreModal, pedigreeDocMode, finishSampleAsk, animals, setPreviewDoc, eLegLightbox, shows } = deps;
   // The sample question is a real dialog, so it takes the same trap, `inert` background, scroll lock
   // and focus restore as the Add Rabbit editor behind it. Escape closes the question and returns
   // focus to Add Rabbit, leaving the sample records in place. The hook returns early while closed.
+  // Safe first focus: a stray Enter must keep both, never remove the sample herd.
+  const keepBothRef = useRef<HTMLButtonElement | null>(null);
   const sampleBeforeAddDialogRef = useAccessibleDialog({
     isOpen: showSampleBeforeAdd,
-    onClose: onDismissSampleBeforeAdd,
+    onClose: deps.onDismissSampleBeforeAdd,
+    initialFocusRef: keepBothRef,
   });
+  const [thermalLabelPreset, setThermalLabelPreset] = useState<ThermalLabelPresetId | null>(() =>
+    loadThermalLabelPreset()
+  );
+  const qrCodesEnabled = isAppRouteEnabled('qr-codes');
+  const thermalQrAllowed = qrCodesEnabled && Boolean(appBaseUrl);
+  const handleSelectThermalPreset = (presetId: ThermalLabelPresetId) => {
+    setThermalLabelPreset(presetId);
+    saveThermalLabelPreset(presetId);
+    if (presetId === 'qr-barn-card' && thermalQrAllowed) {
+      deps.setIncludeThermalCageCardQr(true);
+    } else if (presetId !== 'qr-barn-card') {
+      deps.setIncludeThermalCageCardQr(false);
+    }
+  };
+  const handleToggleThermalQr = (next: boolean) => {
+    deps.setIncludeThermalCageCardQr(next);
+    if (thermalLabelPreset) {
+      const presetOpts = resolveThermalPresetOptions(thermalLabelPreset, thermalQrAllowed);
+      if (Boolean(presetOpts.includeQrCode) !== next) {
+        setThermalLabelPreset(null);
+      }
+    }
+  };
   return (
     <>
 {showSampleBeforeAdd && (
-  <div className="fixed inset-0 kb-overlay z-50 flex items-center justify-center bg-black/50">
+  <div className="fixed inset-0 kb-overlay z-(--z-modal) flex items-center justify-center bg-black/50">
     <DialogShell
       dialogRef={sampleBeforeAddDialogRef}
       ariaLabelledBy="sample-before-add-title"
@@ -255,6 +244,7 @@ export function HerdOverlays({
           {speciesSampleRecordCount === 1 ? 'record' : 'records'}, then add
         </button>
         <button
+          ref={keepBothRef}
           type="button"
           onClick={() => void finishSampleAsk(false)}
           className="min-h-[44px] rounded-xl border border-[var(--workspace-border)] text-xs font-medium"
@@ -266,27 +256,28 @@ export function HerdOverlays({
   </div>
 )}
 
-{showAnimalModal && (
+{deps.showAnimalModal && (
   <HerdModalSuspenseBoundary
     routeKey="herd-animal-editor"
     label="Animal Editor"
     onClose={() => setShowAnimalModal(false)}
   >
     <AnimalEditorModal
-      initialAnimal={editingAnimal}
+      initialAnimal={deps.editingAnimal}
+      workspaceRestoreAtIso={settings.lastRestoreMeta?.restoredAtIso}
       speciesProfile={speciesProfile}
       speciesAnimals={animals}
-      speciesCages={cages}
-      animalCareLogs={editingAnimalCareLogs}
+      speciesCages={deps.cages}
+      animalCareLogs={deps.editingAnimalCareLogs}
       animalShows={shows}
-      preferredUnit={effectiveWeightUnit}
+      preferredUnit={deps.effectiveWeightUnit}
       currencyCode={settings.currencyCode}
       optimizationPresetId={settings.imageOptimizationPreset}
       defaultBreederName={settings.breederName}
       defaultOwnerName={cleanWorkspacePersonName(settings.workspaceName)}
       opfsSupported={Boolean(store.opfsSupported)}
       autoOffloadRetiredToOpfs={Boolean(settings.autoOffloadRetiredToOpfs)}
-      onSave={onSaveAnimal}
+      onSave={deps.onSaveAnimal}
       onOffloadRetiredAnimal={
         store.offloadAnimalsToColdStore
           ? async (animalId) => {
@@ -299,7 +290,7 @@ export function HerdOverlays({
           ? (enabled) => onUpdateSettings({ autoOffloadRetiredToOpfs: enabled }, { silent: true })
           : undefined
       }
-      onDelete={onDeleteAnimal}
+      onDelete={deps.onDeleteAnimal}
       deleteSnapshot={() => snapshot}
       quickAddSnapshot={snapshot}
       onQuickAddRefresh={() => store.resetDatabaseConnection()}
@@ -310,7 +301,10 @@ export function HerdOverlays({
       onRememberWeightUnit={
         store.saveSpeciesProfile
           ? async (unit) => {
-              await store.saveSpeciesProfile!({ ...speciesProfile, preferredUnit: unit });
+              const saveSpeciesProfile = store.saveSpeciesProfile;
+              if (saveSpeciesProfile) {
+                await saveSpeciesProfile({ ...speciesProfile, preferredUnit: unit });
+              }
             }
           : undefined
       }
@@ -322,16 +316,20 @@ export function HerdOverlays({
         onOpenImportExportHub
           ? () => {
               setShowAnimalModal(false);
-              onOpenImportExportHub('backup');
+              onOpenImportExportHub?.('backup');
             }
           : undefined
       }
+      onOpenExistingAnimal={(animalId) => {
+        setShowAnimalModal(false);
+        store.setSelectedAnimalId(animalId);
+      }}
       onClose={() => setShowAnimalModal(false)}
     />
   </HerdModalSuspenseBoundary>
 )}
 
-{showSpeciesSettings && (
+{deps.showSpeciesSettings && (
   <HerdModalSuspenseBoundary
     routeKey="herd-species-settings"
     label="Species Settings"
@@ -377,6 +375,11 @@ export function HerdOverlays({
           await store.deleteColdStoreBundle(coldKey);
         }
       }}
+      onPeekArchive={async (coldKey) => {
+        const { loadOpfsColdBundle } = await import('../../app/ports/opfsStorage');
+        const loaded = await loadOpfsColdBundle(coldKey, settings);
+        return loaded?.unpacked ?? null;
+      }}
       onClose={() => setShowColdStoreModal(false)}
     />
   </HerdModalSuspenseBoundary>
@@ -394,8 +397,8 @@ export function HerdOverlays({
       directAnimalIds={migrationModalState.animalIds}
       mode={migrationModalState.mode}
       onConfirmMigrate={async (ids, target, options) => {
-        await onMigrateAnimalsSpecies(ids, target, options);
-        setCheckedIds([]);
+        await deps.onMigrateAnimalsSpecies(ids, target, options);
+        deps.setCheckedIds([]);
       }}
       onClose={() => setMigrationModalState(null)}
     />
@@ -404,6 +407,7 @@ export function HerdOverlays({
 
 {previewDoc && (() => {
   const resolvedPedigreeSubject = previewDoc.pedigreeSubject;
+  const previewFilename = previewDoc.filename;
   const resolvedBirthCertSubject = previewDoc.birthCertSubject;
   const resolvedSubjectForPhoto = resolvedPedigreeSubject ?? resolvedBirthCertSubject;
   const shouldUseSubjectPhoto = resolvedPedigreeSubject
@@ -431,10 +435,10 @@ export function HerdOverlays({
   const effectivePedigreeOptions: PedigreePrintOptions = buildEffectivePedigreePrintOptions(
     pedigreePrintOptions,
     shows,
-    careLogs,
-    woolHarvests,
+    deps.careLogs,
+    deps.woolHarvests,
     woolModuleVisible,
-    familyPortraitPhotosByAnimalId
+    deps.familyPortraitPhotosByAnimalId
   );
   const showcaseSnapshot: WorkspaceSnapshot | null = previewDoc.isShowcase
     ? {
@@ -469,15 +473,15 @@ export function HerdOverlays({
         }
         filename={
           isShareableCard && resolvedPedigreeSubject
-            ? buildShareablePedigreeCardFileName(resolvedPedigreeSubject)
+            ? deps.buildShareablePedigreeCardFileName(resolvedPedigreeSubject)
             : previewDoc.isShowcase
-              ? buildBreederShowcaseFileName(settings.workspaceName, showcaseSpeciesFilter)
+              ? deps.buildBreederShowcaseFileName(settings.workspaceName, showcaseSpeciesFilter)
               : previewDoc.filename
         }
         htmlContent={
           resolvedPedigreeSubject
             ? isShareableCard
-              ? generateShareablePedigreeCardHtml(
+              ? deps.generateShareablePedigreeCardHtml(
                   resolvedPedigreeSubject,
                   allAnimals,
                   speciesProfiles,
@@ -486,11 +490,11 @@ export function HerdOverlays({
                   resolvedPedigreePhoto,
                   {
                     ...effectivePedigreeOptions,
-                    appBaseUrl,
+                    appBaseUrl: appBaseUrl,
                     includeQrCode: Boolean(appBaseUrl),
                   }
                 )
-              : generateFormalPedigreeHtml(
+              : deps.generateFormalPedigreeHtml(
                   resolvedPedigreeSubject,
                   allAnimals,
                   speciesProfiles,
@@ -500,7 +504,7 @@ export function HerdOverlays({
                   effectivePedigreeOptions
                 )
             : resolvedBirthCertSubject
-              ? generatePetBirthCertificateHtml(
+              ? deps.generatePetBirthCertificateHtml(
                   resolvedBirthCertSubject,
                   allAnimals,
                   speciesProfiles,
@@ -512,26 +516,34 @@ export function HerdOverlays({
                   }
                 )
               : previewDoc.cageCardSubject
-                ? generateThermalCageCardHtml(
-                    previewDoc.cageCardSubject,
-                    allAnimals,
-                    speciesProfiles,
-                    settings,
-                    {
-                      includeQrCode: includeThermalCageCardQr,
-                      appBaseUrl,
-                    }
-                  )
+                ? (() => {
+                    const presetOpts = thermalLabelPreset
+                      ? resolveThermalPresetOptions(thermalLabelPreset, thermalQrAllowed)
+                      : {};
+                    return deps.generateThermalCageCardHtml(
+                      previewDoc.cageCardSubject,
+                      allAnimals,
+                      speciesProfiles,
+                      settings,
+                      {
+                        ...presetOpts,
+                        includeQrCode: thermalLabelPreset
+                          ? thermalQrAllowed && Boolean(presetOpts.includeQrCode)
+                          : thermalQrAllowed && includeThermalCageCardQr,
+                        appBaseUrl: appBaseUrl,
+                      }
+                    );
+                  })()
                 : showcaseSnapshot
-                  ? generateBreederShowcaseHtml(showcaseSnapshot, {
+                  ? deps.generateBreederShowcaseHtml(showcaseSnapshot, {
                       speciesName: showcaseSpeciesFilter,
                       includePhotos: showcaseOptions.includePhotos,
-                      preferThumbnails: isConstrainedDevice,
+                      preferThumbnails: deps.isConstrainedDevice,
                       includePedigreeSummary: true,
                       includeGenotypes: showcaseOptions.includeGenotypes,
                       includeContactInfo: true,
                       layoutMode: showcaseOptions.layoutMode,
-                      appBaseUrl,
+                      appBaseUrl: appBaseUrl,
                       includeQrCode: Boolean(appBaseUrl),
                       woolModuleVisible,
                     })
@@ -548,7 +560,7 @@ export function HerdOverlays({
         }
         onToggleIncludePrimaryPhoto={
           previewDoc.isPedigree
-            ? setPedigreeIncludePhotoOverride
+            ? deps.setPedigreeIncludePhotoOverride
             : resolvedBirthCertSubject
               ? (inc) => setBirthCertOptions((prev) => ({ ...prev, includePrimaryPhoto: inc }))
               : previewDoc.isShowcase
@@ -556,22 +568,24 @@ export function HerdOverlays({
                 : undefined
         }
         includeCageCardQr={
-          previewDoc.cageCardSubject && isAppRouteEnabled('qr-codes')
-            ? includeThermalCageCardQr
+          previewDoc.cageCardSubject && qrCodesEnabled
+            ? thermalLabelPreset
+              ? thermalQrAllowed && Boolean(resolveThermalPresetOptions(thermalLabelPreset, thermalQrAllowed).includeQrCode)
+              : includeThermalCageCardQr
             : undefined
         }
         onToggleIncludeCageCardQr={
-          previewDoc.cageCardSubject && isAppRouteEnabled('qr-codes')
-            ? setIncludeThermalCageCardQr
+          previewDoc.cageCardSubject && qrCodesEnabled
+            ? handleToggleThermalQr
             : undefined
         }
         pedigreePrintOptions={previewDoc.isPedigree ? pedigreePrintOptions : undefined}
         onChangePedigreePrintOptions={
-          previewDoc.isPedigree ? setPedigreePrintOptions : undefined
+          previewDoc.isPedigree ? deps.setPedigreePrintOptions : undefined
         }
         pedigreeDocMode={previewDoc.isPedigree ? pedigreeDocMode : undefined}
         onChangePedigreeDocMode={
-          previewDoc.isPedigree ? setPedigreeDocMode : undefined
+          previewDoc.isPedigree ? deps.setPedigreeDocMode : undefined
         }
         breederLogoDataUrl={previewDoc.isPedigree ? settings.breederLogoDataUrl : undefined}
         onUpdateBreederLogo={
@@ -585,13 +599,13 @@ export function HerdOverlays({
                 const { buildAndDownloadPedigreePdf } = await import('../../app/pedigreePdfActions');
                 await buildAndDownloadPedigreePdf({
                   subject: resolvedPedigreeSubject,
-                  allAnimals,
-                  speciesProfiles,
-                  settings,
+                  allAnimals: allAnimals,
+                  speciesProfiles: speciesProfiles,
+                  settings: settings,
                   generations: settings.defaultGenerations,
                   printOptions: effectivePedigreeOptions,
                   primaryPhotoDataUrl: resolvedPedigreePhoto,
-                  pdfFilename: `${previewDoc.filename.replace(/\.html?$/i, '')}.pdf`,
+                  pdfFilename: `${previewFilename.replace(/\.html?$/i, '')}.pdf`,
                 });
               }
             : resolvedBirthCertSubject
@@ -600,23 +614,23 @@ export function HerdOverlays({
                     await import('../../app/pedigreePdfActions');
                   await buildAndDownloadPetBirthCertificatePdf({
                     animal: resolvedBirthCertSubject,
-                    allAnimals,
-                    speciesProfiles,
-                    settings,
+                    allAnimals: allAnimals,
+                    speciesProfiles: speciesProfiles,
+                    settings: settings,
                     options: {
                       companionFamilyName:
                         resolvedBirthCertSubject.buyerName || birthCertOptions.companionFamilyName,
                       keepsakeMessage: birthCertOptions.keepsakeMessage,
                     },
                     primaryPhotoDataUrl: resolvedSubjectPhoto,
-                    pdfFilename: `${previewDoc.filename.replace(/\.html?$/i, '')}.pdf`,
+                    pdfFilename: `${previewFilename.replace(/\.html?$/i, '')}.pdf`,
                   });
                 }
               : undefined
         }
         extraToolbarContent={
           resolvedBirthCertSubject ? (
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="bc-opts flex flex-wrap items-center gap-2.5">
               <input
                 type="text"
                 value={birthCertOptions.companionFamilyName}
@@ -628,7 +642,7 @@ export function HerdOverlays({
                 }
                 placeholder="Companion / adopter family name (optional)"
                 aria-label="Companion or adopter family name"
-                className="min-h-[30px] min-w-[200px] px-2.5 py-0.5 rounded-lg bg-[var(--workspace-surface)] border border-[var(--workspace-border)] text-xs"
+                className="basis-full min-h-[30px] min-w-[200px] px-2.5 py-0.5 rounded-lg bg-[var(--workspace-surface)] border border-[var(--workspace-border)] text-xs"
               />
               <input
                 type="text"
@@ -641,7 +655,7 @@ export function HerdOverlays({
                 }
                 placeholder="Optional keepsake welcome note..."
                 aria-label="Optional keepsake welcome note"
-                className="flex-1 min-w-[200px] min-h-[30px] px-2.5 py-0.5 rounded-lg bg-[var(--workspace-surface)] border border-[var(--workspace-border)] text-xs"
+                className="basis-full flex-1 min-w-[200px] min-h-[30px] px-2.5 py-0.5 rounded-lg bg-[var(--workspace-surface)] border border-[var(--workspace-border)] text-xs"
               />
               <span className="text-[11px] text-[var(--workspace-muted)]">
                 Privacy mode: Breeder contact info &amp; pricing omitted.
@@ -692,6 +706,13 @@ export function HerdOverlays({
                 <option value="stock_sheet_only">Compact Stock Sheet Only</option>
               </select>
             </div>
+          ) : previewDoc.cageCardSubject ? (
+            <ThermalLabelPresetChips
+              selectedPreset={thermalLabelPreset}
+              qrAllowed={thermalQrAllowed}
+              showQrPreset={qrCodesEnabled}
+              onSelectPreset={handleSelectThermalPreset}
+            />
           ) : undefined
         }
         headerNotice={
@@ -712,10 +733,10 @@ export function HerdOverlays({
 {batchPrintSubjects && batchPrintSubjects.length > 0 && (
   <HerdBatchPrintPreview
     batchPrintSubjects={batchPrintSubjects}
-    batchPrintOptions={batchPrintOptions}
-    setBatchPrintOptions={setBatchPrintOptions}
-    batchHydratedPhotos={batchHydratedPhotos}
-    batchPhotoHydrating={batchPhotoHydrating}
+    batchPrintOptions={deps.batchPrintOptions}
+    setBatchPrintOptions={deps.setBatchPrintOptions}
+    batchHydratedPhotos={deps.batchHydratedPhotos}
+    batchPhotoHydrating={deps.batchPhotoHydrating}
     primaryPhotoByAnimalId={primaryPhotoByAnimalId}
     allAnimals={allAnimals}
     speciesProfiles={speciesProfiles}
@@ -723,9 +744,9 @@ export function HerdOverlays({
     speciesProfile={speciesProfile}
     appBaseUrl={appBaseUrl}
     onClose={() => {
-      setBatchPrintSubjects(null);
-      setBatchHydratedPhotos({});
-      setBatchPhotoHydrating(false);
+      deps.setBatchPrintSubjects(null);
+      deps.setBatchHydratedPhotos({});
+      deps.setBatchPhotoHydrating(false);
     }}
   />
 )}
@@ -734,8 +755,8 @@ export function HerdOverlays({
 {eLegLightbox && (
   <HerdLegLightbox
     lightbox={eLegLightbox}
-    onClose={closeELegLightbox}
-    dialogRef={eLegLightboxRef}
+    onClose={deps.closeELegLightbox}
+    dialogRef={deps.eLegLightboxRef}
   />
 )}
     </>

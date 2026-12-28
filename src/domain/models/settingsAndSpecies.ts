@@ -44,7 +44,7 @@ export interface CalendarSyncSettings {
   googleCalendarOAuthClientId: string;
 }
 
-/** Calendar settings for a new workspace: offline ICS, 15-minute reminder. */
+/** Calendar settings for a new workspace: Google Calendar links with an offline ICS fallback, 15-minute reminder. */
 export const DEFAULT_CALENDAR_SYNC_SETTINGS: CalendarSyncSettings = {
   autoAddNewTasks: false,
   includeBreedingTasks: true,
@@ -55,7 +55,7 @@ export const DEFAULT_CALENDAR_SYNC_SETTINGS: CalendarSyncSettings = {
   alarmMinutesBeforeList: [15],
   includeAnimalPrefix: true,
   includeAnimalName: true,
-  deliveryMode: 'offline_ics',
+  deliveryMode: 'google_calendar',
   googleCalendarId: 'primary',
   googleCalendarName: 'Primary Google Calendar',
   googleCalendarOAuthClientId: '',
@@ -220,7 +220,7 @@ export function normalizeWeatherForecastSettings(raw?: unknown): WeatherForecast
  *   - `""` (empty string) opens on the Multi-Species Home Landing Page.
  *   - Any configured species name (e.g. `"Rabbit"`, `"Goat"`) opens directly inside that species' hub.
  */
-export type DefaultPedigreeGenerations = 3 | 4 | 5 | 6;
+type DefaultPedigreeGenerations = 3 | 4 | 5 | 6;
 /** Generation depth a pedigree view can render. */
 export type PedigreeGenerationDepth = 3 | 4 | 5 | 6 | 7 | 8;
 
@@ -299,7 +299,6 @@ export interface WorkspaceSettings {
   themeMode: 'light' | 'dark';
   customColors?: CustomThemeColors;
   imageOptimizationPreset?: ImageOptimizationPresetId;
-  showHomeSummaryGrid?: boolean;
   workspaceNameOnboarded?: boolean;
   /** ISO timestamp stamped when Getting Started finished; absent on older or imported workspaces. */
   setupCompletedAt?: string;
@@ -340,6 +339,7 @@ export interface WorkspaceSettings {
     exportedAtIso: string;
     format: 'zip' | 'sqlite' | 'json';
     fileName?: string;
+    contentFingerprint?: string;
   };
   /** The last restore that replaced the workspace, so the status can name it. */
   lastRestoreMeta?: {
@@ -482,13 +482,13 @@ export function normalizeTargetWeightCurve(raw: unknown): TargetWeightPoint[] {
 }
 
 /** How a species names an animal whose parents are two different breeds. */
-export type CrossbreedNaming = 'cross-name' | 'mutt-type';
+type CrossbreedNaming = 'cross-name' | 'mutt-type';
 
 /**
  * Per-species crossbreed rules. Optional on a profile, so a profile saved before this setting
  * existed still loads and simply takes the defaults.
  */
-export interface SpeciesCrossbreedSettings {
+interface SpeciesCrossbreedSettings {
   /** `cross-name` writes `<A> x <B>`; `mutt-type` writes the mutt breed below. */
   naming: CrossbreedNaming;
   /** The breed a mutt-named cross is listed as, e.g. `Mutt - Meat Type`. */
@@ -527,11 +527,6 @@ export function normalizeCrossbreedSettings(raw: unknown): SpeciesCrossbreedSett
 }
 
 /** The crossbreed settings to use for a profile, filling the defaults for an older record. */
-export function resolveCrossbreedSettings(
-  profile: SpeciesProfile | null | undefined
-): SpeciesCrossbreedSettings {
-  return normalizeCrossbreedSettings(profile?.crossbreed);
-}
 
 /**
  * How strictly one ear number must be unique inside a species.
@@ -610,6 +605,8 @@ export interface SpeciesProfile {
   earNumberUniqueness?: EarNumberUniquenessLevel;
   /** When true, each stillborn young gets a Deceased animal record dated on the birth date. */
   recordStillbornOffspring?: boolean;
+  /** Up to 5 optional breeder-defined custom fields for this species (WO-05). */
+  customFields?: import('../customSpeciesFields').CustomFieldDefinition[];
   _rev?: number;
   createdAt: string;
   updatedAt: string;

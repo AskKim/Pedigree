@@ -9,6 +9,7 @@
  */
 
 import { normalizeJournalTags } from '../domain/journal';
+import { normalizeTaskZone } from '../domain/taskZoneFilter';
 import {
   normalizeJudgeAssignment,
   normalizeJudgeClubContact,
@@ -92,6 +93,12 @@ import { normalizeCalendarImportSettings } from '../domain/calendarImportSetting
 import { sanitizeSpeciesMemo } from '../domain/speciesMemo';
 import { normalizeIagarbScorecard } from '../domain/woolFiber';
 import { getAdjustedNowIsoUtc } from './storageProtection';
+import {
+  attachUnknownFields,
+  extractUnknownFields,
+  isKnownAnimalField,
+  isKnownSettingsField,
+} from './sqliteRowWriters';
 
 const VALID_BREEDING_STATUSES: ReadonlySet<BreedingStatus> = new Set([
   'Planned',
@@ -212,7 +219,6 @@ export function mapSettingsRow(
       defaultGenerations: 5,
       themeMode: 'dark',
       imageOptimizationPreset: 'balanced',
-      showHomeSummaryGrid: true,
       workspaceNameOnboarded: false,
       ignoredTaskIds: [],
       dismissedTaskGroupKeys: {},
@@ -249,7 +255,7 @@ export function mapSettingsRow(
       ? rawPreviewGen
       : undefined;
 
-  return {
+  const mapped: WorkspaceSettings = {
     id: String(sRow.id),
     workspaceName: String(sRow.workspace_name),
     breederName: String(sRow.breeder_name),
@@ -273,10 +279,6 @@ export function mapSettingsRow(
       sRow.image_optimization_preset === 'high_detail'
         ? sRow.image_optimization_preset
         : 'balanced',
-    showHomeSummaryGrid:
-      typeof extraSettings.showHomeSummaryGrid === 'boolean'
-        ? extraSettings.showHomeSummaryGrid
-        : true,
     workspaceNameOnboarded:
       typeof extraSettings.workspaceNameOnboarded === 'boolean'
         ? extraSettings.workspaceNameOnboarded
@@ -377,6 +379,8 @@ export function mapSettingsRow(
     showShowBreederTerms: extraSettings.showShowBreederTerms !== false,
     updatedAt: String(sRow.updated_at || getAdjustedNowIsoUtc()),
   };
+  // Fields a newer build wrote stay on the settings object instead of being dropped on read.
+  return attachUnknownFields(mapped, extraSettings, isKnownSettingsField);
 }
 
 export function mapSpeciesProfileRow(
@@ -495,7 +499,7 @@ export function mapSqliteAnimalRow(
     typeof r.status === 'string' ? r.status : undefined
   );
 
-  return {
+  const mapped: Animal = {
     id: String(r.id),
     tattoo: String(r.tattoo),
     name: String(r.name),
@@ -559,9 +563,17 @@ export function mapSqliteAnimalRow(
     notes: String(r.notes),
     offloadedColdKey: r.offloaded_cold_key ? String(r.offloaded_cold_key) : undefined,
     offloadedAtIso: r.offloaded_at_iso ? String(r.offloaded_at_iso) : undefined,
+    deletedAtIso: (r.deleted_at_iso as string) || undefined,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
+  // Fields a newer build wrote stay on the animal instead of being dropped on read.
+  const extras = safeParseJson<Record<string, unknown>>(
+    r.extra_json || '{}',
+    {},
+    `animals(${animalLabel}).extra_json`
+  );
+  return Object.assign(mapped, extractUnknownFields(extras, isKnownAnimalField));
 }
 
 export function mapAnimalPhotoRow(
@@ -668,6 +680,7 @@ export function mapBreedingRow(
 }
 
 export function mapTaskRow(r: Record<string, unknown>): WorkspaceTask {
+  const assigneeZone = normalizeTaskZone(r.assignee_zone);
   return {
     id: String(r.id),
     species: String(r.species),
@@ -681,6 +694,7 @@ export function mapTaskRow(r: Record<string, unknown>): WorkspaceTask {
     linkedAnimalId: String(r.linked_animal_id),
     linkedAnimalName: String(r.linked_animal_name),
     linkedBreedingId: String(r.linked_breeding_id),
+    ...(assigneeZone ? { assigneeZone } : {}),
     completed: Number(r.completed) === 1,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),

@@ -16,6 +16,7 @@
 
 import { utf8StringToBytes } from '@engine/binaryEncoding';
 import { escapeIcsText, foldIcsContentLines, formatIcsAlarmTrigger } from '@engine/codecs/textFormats';
+import { formatUtcStamp } from '@engine/codecs/icsStamp';
 import { sha256HexPure } from '@engine/primitives/crypto';
 import {
   escapeRegExp,
@@ -38,7 +39,15 @@ import {
   stripAnimalNamePrefix,
   todayDateIso,
   linkedAnimalStatusLabel,
+  YMD_DATE,
 } from './models';
+import {
+  loadQuietHoursPrefs,
+  parseTimeMinutes,
+  resolveEffectiveReminderTime,
+  type QuietHoursPrefs,
+} from './quietHours';
+
 
 export const CALENDAR_ALARM_LEAD_OPTIONS: Array<{ minutes: number; label: string }> = [
   { minutes: 0, label: 'At scheduled task time' },
@@ -57,6 +66,8 @@ export interface CalendarExportContext {
   /** Show dates and entry deadlines join the feed beside the chores, when supplied. */
   shows?: ShowEvent[];
   appBaseUrl?: string;
+  /** Optional Quiet Hours override; defaults to saved localStorage prefs when omitted. */
+  quietHours?: QuietHoursPrefs;
 }
 
 export interface PendingGoogleCalendarSync {
@@ -101,18 +112,6 @@ function formatLocalFloatingDateTime(
   return `${compact}T${hh}${mm}00`;
 }
 
-function formatUtcStamp(isoUtc: string): string {
-  const d = new Date(isoUtc);
-  if (Number.isNaN(d.getTime())) {
-    return '20260101T000000Z';
-  }
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return (
-    `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
-    `T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`
-  );
-}
-
 /**
  * Builds a deep link URL pointing directly to the task entry inside the app's Species Dashboard.
  */
@@ -134,7 +133,7 @@ export function buildTaskAppDeepLink(
  */
 function isRealIsoCalendarDate(iso: string | undefined): iso is string {
   const value = iso || '';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (!YMD_DATE.test(value)) return false;
   const [year, month, day] = value.split('-').map(Number);
   if (month < 1 || month > 12 || day < 1) return false;
   const utc = new Date(Date.UTC(year, month - 1, day));
@@ -345,10 +344,14 @@ export function buildIcsCalendarForTasks(
   if (datedTasks.length === 0 && datedShows.length === 0) return null;
 
   const config = normalizeCalendarSyncSettings(rawConfig);
-  const isAllDay = config.reminderTimeLocal === 'VALUE=DATE';
-  const [hourStr, minStr] = isAllDay ? ['08', '00'] : config.reminderTimeLocal.split(':');
-  const startHour = Number(hourStr);
-  const startMin = Number(minStr);
+  const effectiveReminderTime = resolveEffectiveReminderTime(
+    config.reminderTimeLocal,
+    context?.quietHours ?? loadQuietHoursPrefs()
+  );
+  const isAllDay = effectiveReminderTime === 'VALUE=DATE';
+  const effectiveMinutes = isAllDay ? null : parseTimeMinutes(effectiveReminderTime);
+  const startHour = effectiveMinutes !== null ? Math.floor(effectiveMinutes / 60) : 8;
+  const startMin = effectiveMinutes !== null ? effectiveMinutes % 60 : 0;
   const durationMinutes = 30;
 
   const totalEndMins = startHour * 60 + startMin + durationMinutes;
@@ -601,10 +604,14 @@ function buildTaskCalendarMetadata(
   endDateIso: string;
   endTimeHm: string;
 } {
-  const isAllDay = config.reminderTimeLocal === 'VALUE=DATE';
-  const [hourStr, minStr] = isAllDay ? ['08', '00'] : config.reminderTimeLocal.split(':');
-  const startHour = Number(hourStr);
-  const startMin = Number(minStr);
+  const effectiveReminderTime = resolveEffectiveReminderTime(
+    config.reminderTimeLocal,
+    context?.quietHours ?? loadQuietHoursPrefs()
+  );
+  const isAllDay = effectiveReminderTime === 'VALUE=DATE';
+  const effectiveMinutes = isAllDay ? null : parseTimeMinutes(effectiveReminderTime);
+  const startHour = effectiveMinutes !== null ? Math.floor(effectiveMinutes / 60) : 8;
+  const startMin = effectiveMinutes !== null ? effectiveMinutes % 60 : 0;
   const totalEndMins = startHour * 60 + startMin + 30;
   const endDayRollover = Math.floor(totalEndMins / 1440);
   const endHour = Math.floor((totalEndMins % 1440) / 60);
@@ -771,7 +778,7 @@ interface MultiSpeciesAgendaItem {
 }
 
 interface MultiSpeciesAgendaSummary {
-  horizonDays: 7 | 14;
+  horizonDays: 7 | 14 | 31;
   cutoffIso: string;
   items: MultiSpeciesAgendaItem[];
   overdueCount: number;
@@ -783,7 +790,7 @@ interface MultiSpeciesAgendaSummary {
 /**
  * Builds a chronologically sorted multi-species agenda covering open dated tasks
  * and active projected births across ONLY configured `speciesProfiles` within the
- * next `horizonDays` (7 or 14 days), plus any overdue open chores.
+ * next `horizonDays` (7, 14 or 31 days), plus any overdue open chores.
  */
 export function buildMultiSpeciesAgenda(params: {
   tasks: WorkspaceTask[];
@@ -792,10 +799,10 @@ export function buildMultiSpeciesAgenda(params: {
   speciesProfiles: SpeciesProfile[];
   calendarSync?: Partial<CalendarSyncSettings>;
   todayIso: string;
-  horizonDays?: 7 | 14;
+  horizonDays?: 7 | 14 | 31;
   speciesFilter?: string;
 }): MultiSpeciesAgendaSummary {
-  const horizonDays: 7 | 14 = params.horizonDays === 14 ? 14 : 7;
+  const horizonDays: 7 | 14 | 31 = params.horizonDays === 31 ? 31 : params.horizonDays === 14 ? 14 : 7;
   const cutoffIso = addDaysIso(params.todayIso, horizonDays);
   const filterClean = (params.speciesFilter || '').trim();
 
@@ -826,7 +833,7 @@ export function buildMultiSpeciesAgenda(params: {
 
   for (const task of params.tasks) {
     if (task.completed) continue;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(task.dueDateIso || '')) continue;
+    if (!YMD_DATE.test(task.dueDateIso || '')) continue;
     const spKey = (task.species || '').trim().toLowerCase();
     if (!addedSpeciesKeys.has(spKey)) continue;
     if (task.dueDateIso > cutoffIso) continue;
@@ -843,7 +850,7 @@ export function buildMultiSpeciesAgenda(params: {
       : undefined;
     const animalStatus = linkedAnimalStatusLabel(linkedAnimal);
     const animalMark = animalStatus
-      ? ` · ${task.linkedAnimalName || linkedAnimal?.name || 'Linked animal'} · ${animalStatus}`
+      ? ` · ${task.linkedAnimalName || linkedAnimal?.name || 'Linked Animal'} · ${animalStatus}`
       : '';
     items.push({
       id: `agenda-task-${task.id}`,
@@ -861,7 +868,7 @@ export function buildMultiSpeciesAgenda(params: {
   for (const b of params.breedings) {
     if (!['Planned', 'Bred', 'Palpated Positive'].includes(b.status)) continue;
     if (linkedBirthBreedingIds.has(b.id)) continue;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(b.expectedDueDateIso || '')) continue;
+    if (!YMD_DATE.test(b.expectedDueDateIso || '')) continue;
     const spKey = (b.species || '').trim().toLowerCase();
     if (!addedSpeciesKeys.has(spKey)) continue;
     if (b.damId && archivedIds.has(b.damId)) continue;
@@ -913,7 +920,7 @@ export function buildMultiSpeciesAgenda(params: {
 }
 
 /** One event with full start/end values, as a fetched calendar supplies it. */
-export interface GenericIcsEventInput {
+interface GenericIcsEventInput {
   readonly uid?: string;
   readonly title: string;
   readonly description?: string;
@@ -926,7 +933,7 @@ export interface GenericIcsEventInput {
   readonly endDateTime?: string;
 }
 
-export interface GenericIcsEventExportOptions {
+interface GenericIcsEventExportOptions {
   readonly calendarName?: string;
   readonly prodId?: string;
   readonly uidDomain?: string;
@@ -1043,7 +1050,7 @@ export function buildGenericIcsCalendarFromEvents(
       startKey = `T${start.value}`;
     }
 
-    const summary = sanitizeSingleLineText(event.title || 'Calendar Event', 180) || 'Calendar Event';
+    const summary = sanitizeSingleLineText(event.title || 'Calendar Event', 200) || 'Calendar Event';
     const suppliedUid = sanitizeSingleLineText(event.uid || '', 500);
     const uid =
       suppliedUid || `${sha256HexPure(`${event.title}:${startKey}`).slice(0, 16)}@${uidDomain}`;

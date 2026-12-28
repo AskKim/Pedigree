@@ -20,24 +20,33 @@
  * coat sandbox. The screen holds no state beyond what those panels own.
  */
 
-import { ArrowLeft, Dna } from 'lucide-react';
-import { useMemo } from 'react';
+import { Dna } from 'lucide-react';
+import { HubPageHeader } from './HubPageHeader';
+import { useMemo, useState } from 'react';
 import type { ActiveSpeciesData } from '../hooks/workspaceStore/storeFacades';
 import { isAnimalArchived } from '../domain/models';
 import { analyzeAnimalCarrierLineage } from '../domain/carrierGenetics';
+import { rankCarrierTestCandidates } from '../domain/carrierTestCandidates';
 import { PairingComparisonMatrix } from './PairingComparisonMatrix';
 import { CoatExplorerSandbox } from './CoatExplorerSandbox';
 import { SampleDataModuleNote } from './SampleDataModuleNote';
 
-export interface GeneticsScreenProps {
+interface GeneticsScreenProps {
   activeData: ActiveSpeciesData;
   onBackToHub: () => void;
   /** The pairing matrix hands a chosen mating to the breeding lab, which owns the pairing logger. */
   onOpenBreeding: () => void;
+  onOpenAnimal?: (animalId: string) => void;
 }
 
-export function GeneticsScreen({ activeData, onBackToHub, onOpenBreeding }: GeneticsScreenProps) {
+export function GeneticsScreen({
+  activeData,
+  onBackToHub,
+  onOpenBreeding,
+  onOpenAnimal,
+}: GeneticsScreenProps) {
   const { speciesProfile, animals } = activeData;
+  const [showTestCandidatesOnly, setShowTestCandidatesOnly] = useState(false);
   const herdById = useMemo(() => new Map(animals.map((animal) => [animal.id, animal])), [animals]);
   const males = useMemo(
     () => animals.filter((animal) => animal.sex === 'Male' && !isAnimalArchived(animal)),
@@ -66,37 +75,101 @@ export function GeneticsScreen({ activeData, onBackToHub, onOpenBreeding }: Gene
     [animals, herdById]
   );
 
+  const testCandidates = useMemo(() => {
+    const analysisById = new Map(carrierRows.map(({ animal, analysis }) => [animal.id, analysis]));
+    return rankCarrierTestCandidates(animals, analysisById);
+  }, [animals, carrierRows]);
+
   return (
     <div className="space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1
-            id="page-title"
-            className="font-display text-2xl font-semibold text-[var(--workspace-ink)] inline-flex items-center gap-2"
-          >
-            <Dna className="w-5 h-5 text-[var(--workspace-sage)]" aria-hidden="true" />
-            Genetics Lab — {speciesProfile.name}
-          </h1>
-          <p className="text-xs text-[var(--workspace-muted)]">
-            Carrier status across the herd, the coat sandbox, and predicted pairing outcomes.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onBackToHub}
-          className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-[var(--workspace-border)] hover:bg-[var(--workspace-subtle)] text-xs font-semibold inline-flex items-center gap-1.5"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-          Back to Home
-        </button>
-      </header>
+      <HubPageHeader
+        icon={Dna}
+        title={`Genetics Lab — ${speciesProfile.name}`}
+        description="Carrier status across the herd, the coat sandbox, and predicted pairing outcomes."
+        onBack={onBackToHub}
+      />
 
       <section
         aria-label="Carrier status"
         className="bg-[var(--workspace-surface)] border border-[var(--workspace-border)] rounded-2xl p-4 sm:p-5 space-y-3"
       >
-        <h2 className="font-display text-lg font-semibold">Carrier status &amp; genotypes</h2>
-        {carrierRows.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-semibold">Carrier status &amp; genotypes</h2>
+          <button
+            type="button"
+            aria-pressed={showTestCandidatesOnly}
+            onClick={() => setShowTestCandidatesOnly((prev) => !prev)}
+            className={`min-h-11 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--workspace-sage)] ${
+              showTestCandidatesOnly
+                ? 'bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] border-[var(--workspace-sage)]'
+                : 'bg-[var(--workspace-canvas)] text-[var(--workspace-ink)] border-[var(--workspace-border)] hover:bg-[var(--workspace-subtle)]'
+            }`}
+          >
+            Test Candidates ({testCandidates.length})
+          </button>
+        </div>
+
+        <p role="status" aria-live="polite" className="text-[11px] text-[var(--workspace-muted)]">
+          {showTestCandidatesOnly
+            ? `Showing ${testCandidates.length} active test ${testCandidates.length === 1 ? 'candidate' : 'candidates'} ranked by offspring count.`
+            : `${carrierRows.length} carrier ${carrierRows.length === 1 ? 'record' : 'records'} shown · ${testCandidates.length} active test ${testCandidates.length === 1 ? 'candidate' : 'candidates'}.`}
+        </p>
+
+        {showTestCandidatesOnly ? (
+          testCandidates.length === 0 ? (
+            <p className="text-sm text-[var(--workspace-muted)]">
+              No active animals currently have unconfirmed suspected carrier traits.
+            </p>
+          ) : (
+            <ul className="divide-y divide-[var(--workspace-border)]">
+              {testCandidates.map((candidate) => {
+                const rowContent = (
+                  <>
+                    <span className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[var(--workspace-ink)]">
+                        {candidate.name}
+                      </span>
+                      <span className="text-[var(--workspace-muted)]">
+                        {candidate.tattoo || 'No ID'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--workspace-sage-tint)] text-[var(--workspace-ink)] font-medium">
+                        {candidate.offspringCount} offspring
+                      </span>
+                    </span>
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      {candidate.suspectedTraits.map((trait) => (
+                        <span
+                          key={trait}
+                          className="px-2 py-0.5 rounded bg-[var(--workspace-subtle)] border border-[var(--workspace-border)] font-medium"
+                        >
+                          Suspected · {trait}
+                        </span>
+                      ))}
+                    </span>
+                  </>
+                );
+
+                return (
+                  <li key={candidate.animalId} className="py-1.5 text-xs">
+                    {onOpenAnimal ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenAnimal(candidate.animalId)}
+                        className="w-full min-h-11 px-2 py-1.5 rounded-lg flex flex-wrap items-center justify-between gap-2 text-left hover:bg-[var(--workspace-subtle)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--workspace-sage)]"
+                      >
+                        {rowContent}
+                      </button>
+                    ) : (
+                      <div className="min-h-11 px-2 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                        {rowContent}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )
+        ) : carrierRows.length === 0 ? (
           <>
             <p className="text-sm text-[var(--workspace-muted)]">
               No carrier disclosures, cleared proofs or genotype records yet — add them on an animal

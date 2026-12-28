@@ -10,6 +10,7 @@
 
 import type { Database } from 'sql.js';
 import { normalizeJournalTags } from '../domain/journal';
+import { normalizeTaskZone } from '../domain/taskZoneFilter';
 import {
   normalizeJudgeAssignment,
   normalizeJudgeClubContact,
@@ -80,6 +81,7 @@ import { normalizeCalendarImportSettings } from '../domain/calendarImportSetting
 } from '../domain/showResults';
 import { sanitizeSpeciesMemo } from '../domain/speciesMemo';
 import { normalizeIagarbScorecard } from '../domain/woolFiber';
+import { isAllowedSyncField } from '../domain/inputSanitization';
 
 function queryExistingImageColumnValue(
   db: Database,
@@ -106,8 +108,7 @@ function queryExistingImageColumnValue(
 }
 
 export function upsertSettingsRow(db: Database, s: WorkspaceSettings): void {
-  const extraJson = JSON.stringify({
-    showHomeSummaryGrid: s.showHomeSummaryGrid ?? true,
+  const extraSettings: Record<string, unknown> = {
     workspaceNameOnboarded: s.workspaceNameOnboarded ?? false,
     setupCompletedAt: s.setupCompletedAt ?? undefined,    initialWorkspaceMode: s.initialWorkspaceMode ?? undefined,
     ignoredTaskIds: s.ignoredTaskIds ?? [],
@@ -144,7 +145,10 @@ export function upsertSettingsRow(db: Database, s: WorkspaceSettings): void {
     feedTagPurgeWindowDays: normalizeFeedPurgeWindowDays(s.feedTagPurgeWindowDays, 60),
     enableJudgeNotebook: Boolean(s.enableJudgeNotebook),
     showShowBreederTerms: s.showShowBreederTerms !== false,
-  });
+  };
+  // Fields a newer build wrote stay in the extra JSON instead of being dropped on save.
+  Object.assign(extraSettings, extractUnknownFields(s, isKnownSettingsField));
+  const extraJson = JSON.stringify(extraSettings);
   db.run(
     `INSERT OR REPLACE INTO workspace_settings
      (id, workspace_name, breeder_name, preferred_unit, currency_code, default_species, pinned_landing_species, default_generations, theme_mode, custom_colors_json, image_optimization_preset, extra_settings_json, updated_at)
@@ -211,8 +215,8 @@ export function upsertAnimalRow(db: Database, a: Animal): void {
   );
   db.run(
     `INSERT OR REPLACE INTO animals
-     (id, tattoo, name, species, breed, variety, sex, status, archived, needs_attention, ignored_conflicts_json, needs_fix_later, birth_date_iso, weaned_date_iso, weight_grams, genotype_json, genotype_raw, rufus_level, suspected_carrier_of_json, confirmed_carrier_of_json, cleared_carrier_of_json, registration_number, grand_champion_number, legs_count, cage_location, breeder_name, owner_name, ownership_type, culled, cull_kind, cull_date_iso, cull_reason, deceased_date_iso, death_cause, sold_date_iso, sale_price_cents, purchase_cost_cents, buyer_name, for_sale, asking_price_cents, sale_notes, sire_id, dam_id, notes, offloaded_cold_key, offloaded_at_iso, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     (id, tattoo, name, species, breed, variety, sex, status, archived, needs_attention, ignored_conflicts_json, needs_fix_later, birth_date_iso, weaned_date_iso, weight_grams, genotype_json, genotype_raw, rufus_level, suspected_carrier_of_json, confirmed_carrier_of_json, cleared_carrier_of_json, registration_number, grand_champion_number, legs_count, cage_location, breeder_name, owner_name, ownership_type, culled, cull_kind, cull_date_iso, cull_reason, deceased_date_iso, death_cause, sold_date_iso, sale_price_cents, purchase_cost_cents, buyer_name, for_sale, asking_price_cents, sale_notes, sire_id, dam_id, notes, offloaded_cold_key, offloaded_at_iso, deleted_at_iso, extra_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       a.id,
       a.tattoo,
@@ -266,6 +270,8 @@ export function upsertAnimalRow(db: Database, a: Animal): void {
       a.notes,
       a.offloadedColdKey || '',
       a.offloadedAtIso || '',
+      a.deletedAtIso || '',
+      JSON.stringify(extractUnknownFields(a, isKnownAnimalField)),
       a.createdAt,
       a.updatedAt,
     ]
@@ -392,8 +398,8 @@ export function upsertBreedingRow(db: Database, b: BreedingRecord): void {
 export function upsertTaskRow(db: Database, t: WorkspaceTask): void {
   db.run(
     `INSERT OR REPLACE INTO workspace_tasks
-     (id, species, title, category, priority, start_date_iso, due_date_iso, linked_animal_id, linked_animal_name, linked_breeding_id, completed, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     (id, species, title, category, priority, start_date_iso, due_date_iso, linked_animal_id, linked_animal_name, linked_breeding_id, assignee_zone, completed, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       t.id,
       t.species,
@@ -405,6 +411,7 @@ export function upsertTaskRow(db: Database, t: WorkspaceTask): void {
       t.linkedAnimalId,
       t.linkedAnimalName,
       t.linkedBreedingId,
+      normalizeTaskZone(t.assigneeZone) || '',
       t.completed ? 1 : 0,
       t.createdAt,
       t.updatedAt,
@@ -1008,4 +1015,53 @@ export function upsertJudgeExpenseRow(db: Database, jx: JudgeExpense): void {
       clean.updatedAt,
     ]
   );
+}
+
+
+const UNKNOWN_FIELD_METADATA = ['id', '_rev', 'createdAt', 'updatedAt'];
+const UNKNOWN_FIELD_LEGACY = [
+  'warrenName', 'earTag', 'birthDateMillis', 'bredDateMillis', 'expectedDueDateMillis',
+  'actualKindleDateMillis', 'dueDateMillis', 'dateMillis', 'eventDateMillis', 'entryDeadlineMillis',
+];
+const UNKNOWN_ANIMAL_EXTRA = [
+  'deletedAtIso', 'needsFixLater', 'importShowName', 'importShowAward', 'offloadedColdKey',
+  'offloadedAtIso',
+];
+const UNKNOWN_SETTINGS_EXTRA = [
+  'calendarImport', 'autoOffloadRetiredToOpfs', 'feedTagPurgeWindowDays', 'showShowBreederTerms',
+  'lastBackupMeta', 'lastRestoreMeta', 'backupReminderSnoozedUntilMs',
+];
+const ANIMAL_KNOWN_EXTRA = new Set([...UNKNOWN_FIELD_METADATA, ...UNKNOWN_FIELD_LEGACY, ...UNKNOWN_ANIMAL_EXTRA]);
+const SETTINGS_KNOWN_EXTRA = new Set([...UNKNOWN_FIELD_METADATA, ...UNKNOWN_FIELD_LEGACY, ...UNKNOWN_SETTINGS_EXTRA]);
+const UNSAFE_UNKNOWN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** True when this build knows the field on an animal record. */
+export const isKnownAnimalField = (key: string): boolean =>
+  isAllowedSyncField('animal', key) || ANIMAL_KNOWN_EXTRA.has(key);
+
+/** True when this build knows the field on the settings record. */
+export const isKnownSettingsField = (key: string): boolean =>
+  isAllowedSyncField('settings', key) || SETTINGS_KNOWN_EXTRA.has(key);
+
+/** Fields on `record` that are not known, skipping unsafe keys and undefined values. */
+export function extractUnknownFields(
+  record: unknown,
+  isKnown: (key: string) => boolean
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return out;
+  for (const [key, value] of Object.entries(record as Record<string, unknown>)) {
+    if (isKnown(key) || UNSAFE_UNKNOWN_KEYS.has(key) || value === undefined) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/** Copies unknown fields onto a parsed record, so a save or export can carry them along. */
+export function attachUnknownFields<T extends object>(
+  record: T,
+  source: unknown,
+  isKnown: (key: string) => boolean
+): T {
+  return Object.assign(record, extractUnknownFields(source, isKnown));
 }

@@ -25,6 +25,7 @@ import { FeedLedgerAllocationsTab } from './feed-ledger/FeedLedgerAllocationsTab
 import { FeedLedgerBiosecurityTab } from './feed-ledger/FeedLedgerBiosecurityTab';
 import { FeedLedgerBatchModal } from './feed-ledger/FeedLedgerBatchModal';
 import { FeedLedgerTagPhotoLightbox } from './feed-ledger/FeedLedgerTagPhotoLightbox';
+import { FeedRecallExposureModal } from './feed-ledger/FeedRecallExposureModal';
 import { useFeedLedgerBindings } from './feed-ledger/useFeedLedgerBindings';
 import type { FeedLedgerScreenProps } from './feed-ledger/feedLedgerTypes';
 
@@ -34,7 +35,7 @@ import type { FeedLedgerScreenProps } from './feed-ledger/feedLedgerTypes';
  * lightbox live in `src/components/feed-ledger/`.
  * PART 2 — FOR AI / DEVELOPERS: `useFeedLedgerBindings` holds every hook, handler, lock, probe
  * and reset gate, and each panel takes a `Pick<FeedLedgerBindings, …>` slice, so this file owns
- * no markup and no behaviour of its own.
+ * no markup and no behavior of its own.
  */
 export function FeedLedgerScreen(props: FeedLedgerScreenProps) {
   const bindings = useFeedLedgerBindings(props);
@@ -45,7 +46,7 @@ export function FeedLedgerScreen(props: FeedLedgerScreenProps) {
         activeTab={bindings.activeTab}
         feedAllocations={bindings.feedAllocations}
         feedBatches={bindings.feedBatches}
-        handleExportCsv={bindings.handleExportCsv}
+        downloadFeedLedgerCsv={bindings.downloadFeedLedgerCsv}
         onBackToHub={bindings.onBackToHub}
         openNewBatchModal={bindings.openNewBatchModal}
         setActiveTab={bindings.setActiveTab}
@@ -76,6 +77,7 @@ export function FeedLedgerScreen(props: FeedLedgerScreenProps) {
         setBatchFilter={bindings.setBatchFilter}
         setBatchSearch={bindings.setBatchSearch}
         setConfirmDeleteBatchId={bindings.setConfirmDeleteBatchId}
+        setExposureModalBatch={bindings.setExposureModalBatch}
         setLightboxBatch={bindings.setLightboxBatch}
         setRecallEditBatchId={bindings.setRecallEditBatchId}
         setRecallNoteDraft={bindings.setRecallNoteDraft}
@@ -170,6 +172,17 @@ export function FeedLedgerScreen(props: FeedLedgerScreenProps) {
         lightboxDialogRef={bindings.lightboxDialogRef}
         setLightboxBatch={bindings.setLightboxBatch}
       />
+      {bindings.exposureModalBatch && (
+        <FeedRecallExposureModal
+          key={bindings.exposureModalBatch.id}
+          batch={bindings.exposureModalBatch}
+          allocations={bindings.feedAllocations}
+          cages={bindings.cages}
+          breedings={bindings.breedings}
+          animals={bindings.activeData.animals}
+          onClose={() => bindings.setExposureModalBatch(null)}
+        />
+      )}
     </div>
   );
 }

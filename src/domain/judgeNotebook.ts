@@ -15,7 +15,7 @@
  */
 
 import { CSV_UTF8_BOM as UTF8_BOM, escapeCsvCell } from '@engine/codecs/textFormats';
-import { escapeSafeHtml, sanitizePlainText, sanitizeSingleLineText } from './inputSanitization';
+import { SLUG_NON_ALNUM_PATTERN, escapeSafeHtml, sanitizePlainText, sanitizeSingleLineText } from './inputSanitization';
 import {
   WorkspaceSettings,
   DEFAULT_IRS_MILEAGE_RATE_CENTS,
@@ -33,6 +33,7 @@ import {
   normalizeJudgeContractStatus,
   normalizeJudgeExpenseCategory,
   normalizeRecordStamps,
+  nonNegInt,
   nowIsoUtc,
   todayDateIso,
   YMD_DATE,
@@ -52,7 +53,7 @@ export function normalizeJudgeClubContact(raw: unknown): JudgeClubContact | null
   const clubName = sanitizeSingleLineText(obj.clubName || '', 160);
   if (!id || !clubName) return null;
 
-  const species = sanitizeSingleLineText(obj.species || 'Rabbit', 80) || 'Rabbit';
+  const species = sanitizeSingleLineText(obj.species || 'Rabbit', 100) || 'Rabbit';
   const ts = nowIsoUtc();
   return {
     id,
@@ -77,15 +78,11 @@ export function normalizeJudgeAssignment(raw: unknown): JudgeAssignment | null {
   const showName = sanitizeSingleLineText(obj.showName || '', 180);
   if (!id || !showName) return null;
 
-  const species = sanitizeSingleLineText(obj.species || 'Rabbit', 80) || 'Rabbit';
+  const species = sanitizeSingleLineText(obj.species || 'Rabbit', 100) || 'Rabbit';
   const showDateIso = cleanDateIso(obj.showDateIso, todayDateIso());
   const rawEnd = cleanDateIso(obj.endDateIso, '');
   const endDateIso = rawEnd && rawEnd >= showDateIso ? rawEnd : '';
 
-  const nonNegInt = (val: unknown, fallback = 0): number => {
-    const n = Number(val);
-    return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
-  };
   const nonNegMiles = (val: unknown): number => {
     const n = Number(val);
     return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(1)) : 0;
@@ -103,7 +100,7 @@ export function normalizeJudgeAssignment(raw: unknown): JudgeAssignment | null {
     sanctioningBody: sanitizeSingleLineText(obj.sanctioningBody || 'ARBA', 80) || 'ARBA',
     showDateIso,
     endDateIso,
-    location: sanitizeSingleLineText(obj.location || '', 160),
+    location: sanitizeSingleLineText(obj.location || '', 200),
     venueAddress: sanitizeSingleLineText(obj.venueAddress || '', 220),
     assignmentRole: sanitizeSingleLineText(obj.assignmentRole || '', 140),
     breedsAssigned: sanitizeSingleLineText(obj.breedsAssigned || '', 240),
@@ -137,10 +134,10 @@ export function normalizeJudgeExpense(raw: unknown): JudgeExpense | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 120) : '';
-  const description = sanitizeSingleLineText(obj.description || '', 180);
+  const description = sanitizeSingleLineText(obj.description || '', 220);
   if (!id || !description) return null;
 
-  const species = sanitizeSingleLineText(obj.species || 'Rabbit', 80) || 'Rabbit';
+  const species = sanitizeSingleLineText(obj.species || 'Rabbit', 100) || 'Rabbit';
   const rawAmt = Number(obj.amountCents);
   const amountCents = Number.isFinite(rawAmt) && rawAmt >= 0 ? Math.round(rawAmt) : 0;
   const ts = nowIsoUtc();
@@ -348,8 +345,10 @@ export function evaluateJudgeAssignmentFinancials(
       ? assignment.mileageReimbursementRateCents
       : DEFAULT_IRS_MILEAGE_RATE_CENTS;
   const mileageAllowanceCents = Math.round(effectiveMiles * rate);
+  const safePositiveCents = (v: unknown): number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
   const grossFeeAndPerDiemCents =
-    Math.max(0, assignment.judgingFeeCents) + Math.max(0, assignment.perDiemCents);
+    safePositiveCents(assignment.judgingFeeCents) + safePositiveCents(assignment.perDiemCents);
 
   let totalExpensesCents = 0;
   let reimbursableExpensesCents = 0;
@@ -357,7 +356,7 @@ export function evaluateJudgeAssignmentFinancials(
   let taxDeductibleExpensesCents = 0;
 
   for (const exp of linkedExpenses) {
-    const amt = Math.max(0, exp.amountCents);
+    const amt = safePositiveCents(exp.amountCents);
     totalExpensesCents += amt;
     if (exp.reimbursable) {
       reimbursableExpensesCents += amt;
@@ -507,7 +506,7 @@ export function summarizeJudgeNotebook(
   }
 
   for (const exp of orphanExpenses) {
-    const amt = Math.max(0, exp.amountCents);
+    const amt = safeCents(exp.amountCents);
     totalExpensesCents += amt;
     if (exp.reimbursable && !exp.reimbursed) {
       pendingReimbursementCents += amt;
@@ -537,6 +536,41 @@ export function summarizeJudgeNotebook(
     taxDeductibleExpensesCents,
     netJudgingEarningsCents,
   };
+}
+
+export type JudgeQuickFilterMode = 'all' | 'pending-contract' | 'unpaid-fee';
+
+const safeCents = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+
+/** Matches an assignment against the Judge's Notebook quick-filter chips using exact contract literals. */
+export function matchesJudgeQuickFilter(
+  a: JudgeAssignment,
+  mode: JudgeQuickFilterMode
+): boolean {
+  if (mode === 'all') return true;
+  if (a.bidStatus === 'Declined' || a.bidStatus === 'Cancelled') return false;
+  if (mode === 'unpaid-fee') {
+    return !a.feePaid && safeCents(a.judgingFeeCents) + safeCents(a.perDiemCents) > 0;
+  }
+  return (
+    a.contractStatus === 'Not Sent' ||
+    a.contractStatus === 'Draft' ||
+    a.contractStatus === 'Sent to Club'
+  );
+}
+
+/** Counts assignments matching each quick-filter mode in one pass. */
+export function countJudgeQuickFilters(
+  assignments: readonly JudgeAssignment[]
+): { all: number; pendingContract: number; unpaidFee: number } {
+  let pendingContract = 0;
+  let unpaidFee = 0;
+  for (const a of assignments) {
+    if (matchesJudgeQuickFilter(a, 'pending-contract')) pendingContract += 1;
+    if (matchesJudgeQuickFilter(a, 'unpaid-fee')) unpaidFee += 1;
+  }
+  return { all: assignments.length, pendingContract, unpaidFee };
 }
 
 interface JudgeAssignmentFilter {
@@ -588,7 +622,7 @@ export function filterJudgeAssignments(
           a.feePaid ||
           a.bidStatus === 'Declined' ||
           a.bidStatus === 'Cancelled' ||
-          a.judgingFeeCents + a.perDiemCents <= 0
+          safeCents(a.judgingFeeCents) + safeCents(a.perDiemCents) <= 0
         ) {
           return false;
         }
@@ -618,7 +652,7 @@ export function filterJudgeAssignments(
 export function buildJudgeContractFileName(assignment: Pick<JudgeAssignment, 'showName' | 'showDateIso'>): string {
   const slug = (assignment.showName || 'show-judging-contract')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(SLUG_NON_ALNUM_PATTERN, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
   const datePart = assignment.showDateIso || todayDateIso();
@@ -628,7 +662,7 @@ export function buildJudgeContractFileName(assignment: Pick<JudgeAssignment, 'sh
 export function buildJudgeCsvFileName(kind: 'assignments' | 'expenses', speciesName: string): string {
   const slug = (speciesName || 'workspace')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(SLUG_NON_ALNUM_PATTERN, '-')
     .replace(/^-+|-+$/g, '');
   return `judge-${kind}-${slug || 'workspace'}-${todayDateIso()}.csv`;
 }

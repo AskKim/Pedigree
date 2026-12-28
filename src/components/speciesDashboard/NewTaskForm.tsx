@@ -11,7 +11,7 @@
  * category and priority a breeder last picked. Every prop name mirrors the variable the JSX used, so
  * the markup is byte-for-byte the panel that used to sit inline.
  */
-import type { FormEvent, Dispatch, SetStateAction } from 'react';
+import { useId, type FormEvent, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { Loader2 } from 'lucide-react';
 import {
   TASK_CATEGORIES,
@@ -24,11 +24,13 @@ import {
 
 const TASK_FIELD_LABEL_CLASS = 'block text-xs font-medium text-[var(--workspace-muted)] mb-1';
 
-export interface NewTaskFormProps {
+interface NewTaskFormProps {
   speciesProfile: SpeciesProfile;
   activeAnimals: Animal[];
   taskTitle: string;
+  err?: [boolean?, Dispatch<SetStateAction<boolean>>?];
   setTaskTitle: Dispatch<SetStateAction<string>>;
+  titleInputRef?: RefObject<HTMLInputElement | null>;
   taskCategory: TaskCategory;
   setTaskCategory: Dispatch<SetStateAction<TaskCategory>>;
   taskPriority: TaskPriority;
@@ -37,6 +39,9 @@ export interface NewTaskFormProps {
   setTaskDueIso: Dispatch<SetStateAction<string>>;
   taskAnimalId: string;
   setTaskAnimalId: Dispatch<SetStateAction<string>>;
+  assigneeZone?: string;
+  setAssigneeZone?: Dispatch<SetStateAction<string>>;
+  zoneSuggestions?: readonly string[];
   submitTask: (event: FormEvent) => void;
   isSubmitting: boolean;
   onCancel: () => void;
@@ -46,7 +51,9 @@ export function NewTaskForm({
   speciesProfile,
   activeAnimals,
   taskTitle,
+  err: [taskTitleError, setTaskTitleError] = [] as [boolean?, Dispatch<SetStateAction<boolean>>?],
   setTaskTitle,
+  titleInputRef,
   taskCategory,
   setTaskCategory,
   taskPriority,
@@ -55,10 +62,15 @@ export function NewTaskForm({
   setTaskDueIso,
   taskAnimalId,
   setTaskAnimalId,
+  assigneeZone = '',
+  setAssigneeZone,
+  zoneSuggestions = [],
   submitTask,
   isSubmitting,
   onCancel,
 }: NewTaskFormProps) {
+  const zoneInputId = useId();
+  const zoneDatalistId = useId();
   return (
                     <form
                       onSubmit={submitTask}
@@ -68,12 +80,18 @@ export function NewTaskForm({
                         <label className={TASK_FIELD_LABEL_CLASS}>
                           Task title
                           <input
-                            type="text"
+                            ref={titleInputRef}
                             required
+                            aria-invalid={taskTitleError}
+                            aria-describedby={taskTitleError ? 'err' : undefined}
+                            onInvalid={() => setTaskTitleError && setTaskTitleError(true)}
                             placeholder={`e.g. Check water line or ${speciesProfile.femaleLabel.toLowerCase()} condition`}
                             value={taskTitle}
-                            onChange={(e) => setTaskTitle(e.target.value)}
-                            className="block w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
+                            onChange={(e) => {
+                              setTaskTitle(e.target.value);
+                              if (setTaskTitleError) setTaskTitleError(false);
+                            }}
+                            className="block w-full min-h-11 px-3 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
                           />
                         </label>
                         <label className={TASK_FIELD_LABEL_CLASS}>
@@ -82,17 +100,22 @@ export function NewTaskForm({
                             type="date"
                             value={taskDueIso}
                             onChange={(e) => setTaskDueIso(e.target.value)}
-                            className="block w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs font-mono"
+                            className="block w-full min-h-11 px-3 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs font-mono"
                           />
                         </label>
                       </div>
+                      {taskTitleError && (
+                        <p id="err" role="alert">
+                          Task title is required.
+                        </p>
+                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <label className={TASK_FIELD_LABEL_CLASS}>
                           Task category
                           <select
                             value={taskCategory}
                             onChange={(e) => setTaskCategory(e.target.value as TaskCategory)}
-                            className="block w-full min-h-[40px] px-2.5 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
+                            className="block w-full min-h-11 px-2.5 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
                           >
                             {TASK_CATEGORIES.map((c) => (
                               <option key={c} value={c}>
@@ -106,7 +129,7 @@ export function NewTaskForm({
                           <select
                             value={taskPriority}
                             onChange={(e) => setTaskPriority(e.target.value as TaskPriority)}
-                            className="block w-full min-h-[40px] px-2.5 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
+                            className="block w-full min-h-11 px-2.5 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
                           >
                             {TASK_PRIORITIES.map((p) => (
                               <option key={p} value={p}>
@@ -120,7 +143,7 @@ export function NewTaskForm({
                           <select
                             value={taskAnimalId}
                             onChange={(e) => setTaskAnimalId(e.target.value)}
-                            className="block w-full min-h-[40px] px-2.5 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
+                            className="block w-full min-h-11 px-2.5 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs"
                           >
                             <option value="">No linked animal</option>
                             {activeAnimals.map((a) => (
@@ -131,12 +154,34 @@ export function NewTaskForm({
                           </select>
                         </label>
                       </div>
+                      {setAssigneeZone && (
+                        <div>
+                          <label htmlFor={zoneInputId} className={TASK_FIELD_LABEL_CLASS}>
+                            Zone / Person (optional)
+                          </label>
+                          <input
+                            id={zoneInputId}
+                            type="text"
+                            maxLength={32}
+                            list={zoneDatalistId}
+                            value={assigneeZone}
+                            onChange={(e) => setAssigneeZone(e.target.value)}
+                            placeholder="e.g. South Barn, Quarantine Shed, Kids"
+                            className="block w-full min-h-11 px-3 py-1.5 rounded-lg bg-[var(--workspace-canvas)] border border-[var(--workspace-border)] text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--workspace-sage)]"
+                          />
+                          <datalist id={zoneDatalistId}>
+                            {zoneSuggestions.map((zone) => (
+                              <option key={zone} value={zone} />
+                            ))}
+                          </datalist>
+                        </div>
+                      )}
                       <div className="flex justify-end gap-2">
                         <button
                           type="button"
                           disabled={isSubmitting}
                           onClick={() => onCancel()}
-                          className="min-h-[36px] px-3 py-1 rounded-lg border border-[var(--workspace-border)] text-xs disabled:opacity-50"
+                          className="min-h-11 px-3 py-1 rounded-lg border border-[var(--workspace-border)] text-xs disabled:opacity-50"
                         >
                           Cancel
                         </button>
@@ -144,7 +189,7 @@ export function NewTaskForm({
                           type="submit"
                           disabled={isSubmitting}
                           aria-busy={isSubmitting}
-                          className="min-h-[36px] px-4 py-1 rounded-lg bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-65"
+                          className="min-h-11 px-4 py-1 rounded-lg bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-65"
                         >
                           {isSubmitting && (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />

@@ -11,12 +11,21 @@
 import {
   Check,
   ShieldAlert,
+  Sparkles,
   Wrench,
 } from 'lucide-react';
+import { type ComponentProps, useMemo, useRef, useState } from 'react';
+import { lazyNamedRoute } from '@utils/lazyRoute';
+import { analyzeWorkspaceDataHealth } from '../../domain/dataHealthCheck';
+import { buildTidyGroups, countTotalTidyItems } from '../../domain/dataHealthFixers';
 
 import type { DiagnosticsBindings } from './useDiagnosticsBindings';
 
-export type DiagnosticsDatabaseHealthCardProps = Pick<
+const HerdTidyWizardModal = lazyNamedRoute<
+  ComponentProps<typeof import('./HerdTidyWizardModal')['HerdTidyWizardModal']>
+>(() => import('./HerdTidyWizardModal'), 'HerdTidyWizardModal', 'Tidy Herd Wizard');
+
+type DiagnosticsDatabaseHealthCardProps = Pick<
   DiagnosticsBindings,
   | 'actionLock'
   | 'busyAction'
@@ -44,6 +53,31 @@ export function DiagnosticsDatabaseHealthCard(props: DiagnosticsDatabaseHealthCa
     snapshot,
   } = props;
 
+  const [tidyOpen, setTidyOpen] = useState(false);
+  const tidyOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const activeSpecies = snapshot.settings.defaultSpecies || snapshot.speciesProfiles[0]?.name || 'Rabbit';
+  const activeSpeciesProfile = snapshot.speciesProfiles.find(
+    (p) => p.name.toLowerCase() === activeSpecies.toLowerCase()
+  );
+
+  const effectiveReport = useMemo(
+    () => healthReport ?? analyzeWorkspaceDataHealth(snapshot),
+    [
+      healthReport,
+      snapshot.animals,
+      snapshot.breedings,
+      snapshot.careLogs,
+      snapshot.animalPhotos,
+      snapshot.speciesProfiles,
+      snapshot.settings,
+      snapshot.woolHarvests,
+    ]
+  );
+  const tidyCount = useMemo(
+    () => countTotalTidyItems(buildTidyGroups(effectiveReport, activeSpecies, snapshot)),
+    [effectiveReport, activeSpecies, snapshot.animals, snapshot.speciesProfiles]
+  );
+
   return (
     <>
       {/* Self-Service Database Health Check & Non-Destructive Auto-Repair */}
@@ -58,19 +92,45 @@ export function DiagnosticsDatabaseHealthCard(props: DiagnosticsDatabaseHealthCa
               photos and fixes them safely without deleting any records.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={busyAction}
-            onClick={() => {
-              setHealthRepairsList(null);
-              void onScanDatabaseHealth().then((report) => setHealthReport(report));
-            }}
-            className="min-h-[36px] max-w-full px-3 py-1.5 rounded-xl border border-[var(--workspace-border)] bg-[var(--workspace-surface)] text-xs font-semibold hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5"
-          >
-            <Wrench className="w-3.5 h-3.5 text-[var(--workspace-sage)] shrink-0" aria-hidden="true" />
-            <span>Scan Herd &amp; DB Health</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {tidyCount > 0 && (
+              <button
+                ref={tidyOpenerRef}
+                type="button"
+                onClick={() => setTidyOpen(true)}
+                className="min-h-11 min-w-11 max-w-full px-3 py-1.5 rounded-xl bg-[var(--workspace-sage)] text-[var(--workspace-on-sage)] text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Tidy Herd ({tidyCount})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => {
+                setHealthRepairsList(null);
+                void onScanDatabaseHealth().then((report) => setHealthReport(report));
+              }}
+              className="min-h-11 min-w-11 max-w-full px-3 py-1.5 rounded-xl border border-[var(--workspace-border)] bg-[var(--workspace-surface)] text-xs font-semibold hover:bg-[var(--workspace-subtle)] inline-flex items-center gap-1.5"
+            >
+              <Wrench className="w-3.5 h-3.5 text-[var(--workspace-sage)] shrink-0" aria-hidden="true" />
+              <span>Scan Herd &amp; DB Health</span>
+            </button>
+          </div>
         </div>
+
+        {tidyOpen && (
+          <HerdTidyWizardModal
+            report={effectiveReport}
+            activeSpecies={activeSpecies}
+            speciesProfile={activeSpeciesProfile}
+            snapshot={snapshot}
+            onClose={() => {
+              setTidyOpen(false);
+              queueMicrotask(() => tidyOpenerRef.current?.focus());
+            }}
+          />
+        )}
 
         {healthReport && (
           <div
@@ -160,11 +220,11 @@ export function DiagnosticsDatabaseHealthCard(props: DiagnosticsDatabaseHealthCa
         {healthRepairsList && healthRepairsList.length > 0 && (
           <div className="p-3 rounded-xl bg-[var(--workspace-sage-tint)] border border-[var(--workspace-sage)] text-xs space-y-1">
             <div className="font-semibold">
-              Applied {healthRepairsList.length} safe repair(s) (safety snapshot saved first):
+              Applied {healthRepairsList.length} safe repair(s) (Backup Copy saved first):
             </div>
             <ul className="list-disc pl-4 text-[11px] space-y-0.5">
-              {healthRepairsList.slice(0, 10).map((item, idx) => (
-                <li key={idx}>{item}</li>
+              {healthRepairsList.slice(0, 10).map((item) => (
+                <li key={item}>{item}</li>
               ))}
             </ul>
           </div>

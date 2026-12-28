@@ -9,7 +9,7 @@
  */
 
 import type { ComponentProps } from 'react';
-import { lazyNamedRoute } from '../../utils/lazyRoute';
+import { lazyNamedRoute } from '@utils/lazyRoute';
 import type { RouteRenderContext, RouteView } from './types';
 
 const BenchScreen = lazyNamedRoute<
@@ -26,6 +26,7 @@ export const benchRoute = {
       onCommitEntry={(draft) =>
         store.commitBenchEntry(draft, { suppressStatusMessage: true })
       }
+      onRevertEntry={(token) => store.revertBenchEntry(token)}
       onOpenAnimal={(animalId) => {
         store.setSelectedAnimalId(animalId);
         navigate('herd');

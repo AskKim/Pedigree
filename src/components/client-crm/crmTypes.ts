@@ -28,7 +28,7 @@ import type {
 } from '../../domain/models';
 import type { ActiveSpeciesData } from '../../hooks/workspaceStore/storeFacades';
 
-import type { useAsyncKeyedLock, useAsyncSubmitLock } from '../../utils/useAsyncSubmitLock';
+import type { useAsyncKeyedLock, useAsyncSubmitLock } from '@utils/useAsyncSubmitLock';
 import type { evaluateAnimalActiveWithdrawal } from '../../domain/alerts';
 import { formatCentsToInput } from '../economics/ledgerDrafts';
 
@@ -59,7 +59,7 @@ export interface ClientCrmScreenProps {
   onCreateReminderTask: (speciesName: string, reminder: CrmFollowUpReminder) => Promise<boolean>;
 }
 
-export type CrmTab = 'reservations' | 'waitlist' | 'clients';
+export type CrmTab = 'reservations' | 'waitlist' | 'clients' | 'source_breeders';
 export type ReservationFilter =
   | 'all'
   | 'active'
@@ -260,5 +260,5 @@ export interface CrmBindings {
   openCompleteSaleModal: (reservation: AnimalReservation) => void;
   handleCompleteSaleSubmit: (event: FormEvent) => Promise<void>;
   handleDeleteWithConfirm: (key: string, onConfirm: () => Promise<void> | void) => void;
-  handleExportCsv: () => void;
+  downloadCrmCsv: () => void;
 }
